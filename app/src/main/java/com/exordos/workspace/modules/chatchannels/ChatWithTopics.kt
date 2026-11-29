@@ -66,7 +66,7 @@ internal fun ChatWithTopics(
     folderIds: List<String>,
     pages: FolderPageState,
     enabled: Boolean,
-    onRecipientSelected: ((StreamUIO, String, String?) -> Unit)?,
+    onRecipientSelected: ((StreamUIO, String, String) -> Unit)?,
 ) {
     val streamsQueryState by chatViewModel.streamsQueryState.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
@@ -119,17 +119,9 @@ internal fun ChatWithTopics(
                                         onChatNumberToAddChange = chatViewModel::onChatToAddChange,
                                         enabled = enabled, selectingRecipient = onRecipientSelected != null,
                                         onClick = {
-                                            val directTopic = stream.defaultTopicUuid?.takeIf {
-                                                stream.isPrivate && !stream.directUserUuid.isNullOrBlank() &&
-                                                    parseCanonicalUuid(it) != null
-                                            }
-                                            if (onRecipientSelected != null && directTopic != null) {
-                                                onRecipientSelected(stream, directTopic, null)
-                                            } else {
-                                                scope.launch {
-                                                    onShowDetailChange(true)
-                                                    chatViewModel.updateSelectedChat(stream)
-                                                }
+                                            scope.launch {
+                                                onShowDetailChange(true)
+                                                chatViewModel.updateSelectedChat(stream)
                                             }
                                         },
                                     )
@@ -155,7 +147,7 @@ private fun ChatTopicsPanel(
     selectedStream: StreamUIO?,
     lastMessages: List<LastMessageUIO>,
     enabled: Boolean,
-    onRecipientSelected: ((StreamUIO, String, String?) -> Unit)?,
+    onRecipientSelected: ((StreamUIO, String, String) -> Unit)?,
 ) {
     val topicsQueryState by chatViewModel.topicsQueryState.collectAsStateWithLifecycle()
     val topics by chatViewModel.selectedStreamTopics.collectAsStateWithLifecycle(emptyList())

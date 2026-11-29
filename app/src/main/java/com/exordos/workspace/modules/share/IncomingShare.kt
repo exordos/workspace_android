@@ -182,7 +182,7 @@ internal class IncomingShareViewModel : ViewModel() {
     }
 }
 
-internal data class IncomingShareRecipient(val stream: StreamUIO, val topicUuid: String, val topicName: String?)
+internal data class IncomingShareRecipient(val stream: StreamUIO, val topicUuid: String, val topicName: String)
 
 internal class IncomingShareSession(
     val share: IncomingShare,

@@ -195,11 +195,10 @@ private fun IncomingShareDialog(session: IncomingShareSession, messenger: ChatVi
             if (recipient != null) {
                 val stream = recipient.stream
                 val chatTitle = forwardStreamTitle(stream, users)
-                val topicName = recipient.topicName
                 key(stream.uuid, recipient.topicUuid) {
                     ShareMessageComposer(
                         session = session,
-                        destination = if (topicName == null) chatTitle else "$chatTitle · $topicName",
+                        destination = "$chatTitle · ${recipient.topicName}",
                         fileNames = fileNames,
                         error = delivery.error?.let { stringResource(it) },
                         canEdit = delivery.canEdit,

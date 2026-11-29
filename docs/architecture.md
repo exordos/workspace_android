@@ -202,8 +202,8 @@ Android shares enter through the launcher’s `SEND` and `SEND_MULTIPLE` filters
 The receive flow waits for a verified Workspace account. Its destination picker
 uses the messenger catalog, including its folder tabs, swipe state, chat rows
 and draggable topics panel. The folder selected in the picker stays local to
-the share session. Selecting a destination opens a bottom composer below the
-interactive catalog, using the same text field and send button as a conversation.
+the share session. Choosing a topic in a channel or direct chat opens a bottom
+composer below the interactive catalog, using the conversation’s text field and send button.
 Edits live in the open composer. A recipient change or Activity recreation
 starts the editor with the original shared text. After process death, a new
 share starts from the Android share menu. Attachments require Android content

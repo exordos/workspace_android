@@ -121,7 +121,7 @@ class IncomingShareUiTest {
     }
 
     @Test
-    fun warmShareUsesDirectChatDefaultTopicAndCancellationSendsNothing() {
+    fun warmShareLetsDirectChatsChooseATopicAndSendsOnlyToTheSelectedTopic() {
         ActivityScenario.launch(MainActivity::class.java).use { activity ->
             fun share(text: String) = activity.onActivity {
                 it.startActivity(Intent(it, MainActivity::class.java).apply {
@@ -134,6 +134,13 @@ class IncomingShareUiTest {
             share("First, cancel")
             waitFor("messenger-stream-$DIRECT")
             displayed("messenger-stream-$DIRECT").performClick()
+            compose.onNodeWithTag("incoming-share-composer").assertDoesNotExist()
+            waitFor("messenger-topic-$DIRECT_SECOND_TOPIC")
+            compose.onNodeWithTag("messenger-topic-$DIRECT_TOPIC").assertIsDisplayed()
+            compose.onNodeWithTag("messenger-topic-$TOPIC").assertDoesNotExist()
+            selectTopic(DIRECT_TOPIC)
+            compose.onNodeWithTag("incoming-share-destination")
+                .assertTextEquals("CASSI sample direct chat · Direct general")
             compose.onNodeWithText("First, cancel").assertIsDisplayed()
             compose.onNodeWithTag("incoming-share-clear-recipient").performClick()
             compose.waitUntil(10_000) { compose.onAllNodesWithTag("incoming-share-send").fetchSemanticsNodes().isEmpty() }
@@ -141,11 +148,15 @@ class IncomingShareUiTest {
             share("Second, send")
             waitFor("messenger-stream-$DIRECT")
             displayed("messenger-stream-$DIRECT").performClick()
+            compose.onNodeWithTag("incoming-share-composer").assertDoesNotExist()
+            selectTopic(DIRECT_SECOND_TOPIC)
+            compose.onNodeWithTag("incoming-share-destination")
+                .assertTextEquals("CASSI sample direct chat · Direct projects")
             compose.onNodeWithText("Second, send").assertIsDisplayed()
             compose.onNodeWithTag("incoming-share-send").performClick()
             compose.waitUntil(15_000) { readBack.contains(RETURNED) }
             assertEquals(DIRECT, messages.single().streamUuid)
-            assertEquals(DIRECT_TOPIC, messages.single().topicUuid)
+            assertEquals(DIRECT_SECOND_TOPIC, messages.single().topicUuid)
             assertEquals("Second, send", messages.single().payload.content)
             activity.onActivity { assertEquals(Intent.ACTION_MAIN, it.intent.action) }
         }
@@ -314,17 +325,18 @@ class IncomingShareUiTest {
             compose.onNode(hasText("CASSI Personal") and isSelected()).assertIsDisplayed()
             composer.assertIsDisplayed()
             displayed("messenger-stream-$DIRECT").performClick()
-            compose.onNodeWithTag("incoming-share-destination").also {
-                it.assertIsDisplayed()
-                it.assertTextEquals("CASSI sample direct chat")
-            }
+            compose.onNodeWithTag("incoming-share-destination")
+                .assertTextEquals("CASSI sample channel · Sample topic")
+            selectTopic(DIRECT_SECOND_TOPIC)
+            compose.onNodeWithTag("incoming-share-destination")
+                .assertTextEquals("CASSI sample direct chat · Direct projects")
             compose.onNodeWithText("Edited share").assertDoesNotExist()
             compose.onNodeWithText("https://example.org/cassi").assertIsDisplayed()
             compose.onNodeWithTag("incoming-share-text").performTextReplacement("Edit before closing")
             compose.onNodeWithTag("incoming-share-clear-recipient").performClick()
             composer.assertDoesNotExist()
             catalog.assertIsDisplayed()
-            displayed("messenger-stream-$DIRECT").performClick()
+            selectTopic(DIRECT_SECOND_TOPIC)
             compose.onNodeWithText("https://example.org/cassi").assertIsDisplayed()
             compose.onNodeWithText("Edit before closing").assertDoesNotExist()
             assertTrue(messages.isEmpty())
@@ -378,8 +390,13 @@ class IncomingShareUiTest {
     private fun chooseChannelTopic() {
         waitFor("messenger-stream-$CHANNEL")
         displayed("messenger-stream-$CHANNEL").performClick()
-        waitFor("messenger-topic-$TOPIC")
-        compose.onNodeWithTag("messenger-topic-$TOPIC").performClick()
+        selectTopic(TOPIC)
+    }
+
+    private fun selectTopic(topicUuid: String) {
+        val tag = "messenger-topic-$topicUuid"
+        waitFor(tag)
+        compose.onNodeWithTag(tag).performClick()
         waitFor("incoming-share-send")
     }
 
@@ -431,6 +448,10 @@ class IncomingShareUiTest {
             "stream_topics/" -> Json.encodeToString(listOf(
                 TopicsResponseData(TOPIC, "Sample topic", 0, CHANNEL, NOW, 0, 0, false, false,
                     notificationMode = "all_messages"),
+                TopicsResponseData(DIRECT_TOPIC, "Direct general", 0, DIRECT, NOW, 0, 0, false, true,
+                    notificationMode = "all_messages"),
+                TopicsResponseData(DIRECT_SECOND_TOPIC, "Direct projects", 0, DIRECT, NOW, 0, 0, false, false,
+                    notificationMode = "all_messages"),
             ))
             "messages/" -> if (request.method == "POST") {
                 check(request.headers["authorization"] == "Bearer fixture-share-token")
@@ -476,5 +497,6 @@ class IncomingShareUiTest {
         const val DOCUMENT = "00000000-0000-0000-0000-000000000010"
         const val ALL_FOLDER = "00000000-0000-0000-0000-000000000011"
         const val PERSONAL_FOLDER = "00000000-0000-0000-0000-000000000012"
+        const val DIRECT_SECOND_TOPIC = "00000000-0000-0000-0000-000000000014"
     }
 }

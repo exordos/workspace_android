@@ -295,7 +295,7 @@ internal fun MessengerCatalog(
     navController: NavHostController? = null,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
-    onRecipientSelected: ((StreamUIO, String, String?) -> Unit)? = null,
+    onRecipientSelected: ((StreamUIO, String, String) -> Unit)? = null,
 ) {
     val selectingRecipient = onRecipientSelected != null
     var showMessengerDetail by remember { mutableStateOf(false) }
