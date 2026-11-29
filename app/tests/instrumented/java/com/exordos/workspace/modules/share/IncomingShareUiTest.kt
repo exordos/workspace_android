@@ -204,6 +204,7 @@ class IncomingShareUiTest {
             compose.onNodeWithText("CASSI Personal").performClick()
             personal.assertIsDisplayed()
             displayed("messenger-stream-$DIRECT").assertIsDisplayed()
+            assertFalse("The channel is visible in Personal", hasVisibleNode("messenger-stream-$CHANNEL"))
             compose.onNodeWithText("CASSI All chats").performClick()
             val initial = indicatorLeft()
 
@@ -405,10 +406,10 @@ class IncomingShareUiTest {
         nodes[index]
     }
 
-    private fun waitFor(tag: String) = compose.waitUntil(20_000) {
-        compose.onAllNodesWithTag(tag).let { nodes ->
-            nodes.fetchSemanticsNodes().indices.any { nodes[it].isDisplayed() }
-        }
+    private fun waitFor(tag: String) = compose.waitUntil(20_000) { hasVisibleNode(tag) }
+
+    private fun hasVisibleNode(tag: String): Boolean = compose.onAllNodesWithTag(tag).let { nodes ->
+        nodes.fetchSemanticsNodes().indices.any { nodes[it].isDisplayed() }
     }
 
     private fun clickChooserTarget(label: String): Boolean {
@@ -437,7 +438,7 @@ class IncomingShareUiTest {
             "me/" -> Json.encodeToString(UserResponseData(username = "cassi-share", uuid = USER, status = "active", avatar = ""))
             "folders/" -> Json.encodeToString(listOf(
                 FolderResponseData(ALL_FOLDER, "CASSI All chats", 0, "all", NOW),
-                FolderResponseData(PERSONAL_FOLDER, "CASSI Personal", 0, "", "2026-11-29T12:00:01Z",
+                FolderResponseData(PERSONAL_FOLDER, "CASSI Personal", 0, "all", "2026-11-29T12:00:01Z",
                     listOf(FolderItem("00000000-0000-0000-0000-000000000013", PERSONAL_FOLDER, DIRECT, "private", 0))),
             ))
             "streams/" -> Json.encodeToString(listOf(
@@ -495,8 +496,8 @@ class IncomingShareUiTest {
         const val RETURNED = "00000000-0000-0000-0000-000000000008"
         const val PICTURE = "00000000-0000-0000-0000-000000000009"
         const val DOCUMENT = "00000000-0000-0000-0000-000000000010"
-        const val ALL_FOLDER = "00000000-0000-0000-0000-000000000011"
-        const val PERSONAL_FOLDER = "00000000-0000-0000-0000-000000000012"
+        const val ALL_FOLDER = "00000000-0000-0000-0000-000000000000"
+        const val PERSONAL_FOLDER = "00000000-0000-0000-0000-000000000001"
         const val DIRECT_SECOND_TOPIC = "00000000-0000-0000-0000-000000000014"
     }
 }
