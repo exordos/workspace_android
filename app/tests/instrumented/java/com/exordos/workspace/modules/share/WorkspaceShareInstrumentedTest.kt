@@ -58,10 +58,10 @@ class WorkspaceShareInstrumentedTest {
             }
         }
         val activity = compose.activity
-        compose.onNodeWithContentDescription("Поделиться стримом").performClick()
+        compose.onNodeWithText("Поделиться каналом").performClick()
         assertShareIntent(link)
         cancelShare(activity)
-        compose.onNodeWithContentDescription("Поделиться стримом").assertExists()
+        compose.onNodeWithText("Поделиться каналом").assertExists()
     }
 
     @Test
@@ -107,7 +107,7 @@ class WorkspaceShareInstrumentedTest {
                 }
             }
         }
-        compose.onNodeWithContentDescription("Поделиться стримом").assertIsNotEnabled()
+        compose.onNodeWithText("Поделиться каналом").assertIsNotEnabled()
         compose.onNodeWithText("Поделиться").assertIsNotEnabled()
     }
 

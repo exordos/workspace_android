@@ -10,7 +10,7 @@ is tracked separately. Source paths refer to the main Kotlin package
 | Session refresh | Refresh on 401, coalesce concurrent refreshes, reject late responses from another login | `data/remote/WorkspaceAPIClient.kt`, `ProtectedRequestAuthentication.kt` |
 | Transport security | HTTPS/WSS for remote API, realtime and avatars, including redirects; exact loopback exceptions for local development | `data/remote/WorkspaceHttpClient.kt` |
 | Conversation catalog | Channels and direct conversations, name/last message, unread badges, search, unread-first ordering | `modules/chatchannels`, `creationbase` |
-| Channels and members | Create channels/direct conversations, select and add members, view channel information; protected settings and roles | `modules/createstream`, `createdirectstream`, `adduserstostream`, `streaminfo` |
+| Channels and members | Create channels/direct conversations, select and add members, open the channel profile from the conversation title or menu, browse its description and participants in separate tabs, and manage notifications; protected settings and roles | `modules/createstream`, `createdirectstream`, `adduserstostream`, `streaminfo` |
 | Topics | List, create, open conversations, mark done, set notification modes | `modules/topics`, `ui/CreateTopic.kt`, notification/done DTOs |
 | Folders | Tap a tab or drag the chat list sideways. Pages and the tab indicator move together. Touch a moving page to catch it, then continue dragging in either direction. The first and last pages overscroll. Manage folders and receive realtime counter updates. | `modules/chatchannels`, `addfolder`, `foldersettings`; `data/EventsRepository.kt` |
 | Regular conversations | History, Markdown, sending and editing, optimistic sends reconciled with HTTP and events | `modules/chatdialog/ChatDialogViewModel.kt`, `ChatDialogScreen.kt` |
@@ -21,6 +21,7 @@ is tracked separately. Source paths refer to the main Kotlin package
 | Photos and files | Picker/camera, multipart upload, image preview/zoom, download and file sharing through FileProvider | `SendMessageView.kt`, `ImageMessageView.kt`, `AttachmentStorage` in `ChatDialogViewModel.kt` |
 | My activity | Inbox based on active unread and topic overrides, navigation to the first unread message/mention, mentions list | `modules/home`, `homeinbounds`, `homementions` |
 | Server drafts | Load the server list, open a regular conversation with draft text, delete drafts, remove a used draft after sending | `modules/homedrafts`, `ChatDialogViewModel.kt` |
+| Contact profiles | Tap a direct conversation title or a participant to see their photo in a full-width header, presence and contact details. Write, call or share from the profile. Writing from an open direct conversation returns to that conversation. | `modules/chatuserinfo` |
 | Profile and appearance | Profile, avatar, presence, connection and UI settings, navigation between profile screens | `modules/profile`, `ownusersettings`, `visualsettings`; `ui/Avatar*` |
 | Links | Web links to the selected channel/contact, sharing through the Android chooser | `modules/share/WorkspaceShare.kt` |
 | Events | WebSocket replay, backoff, HTTP probing, expired cursor recovery, open-chat history recovery | `data/EventsRepository.kt`, `MessageHistorySnapshot.kt` |

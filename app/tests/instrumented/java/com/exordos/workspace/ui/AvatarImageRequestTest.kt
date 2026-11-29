@@ -99,6 +99,14 @@ class AvatarImageRequestTest {
         assertTrue(invalidOrigin.httpHeaders.asMap().isEmpty())
     }
 
+    @Test fun profileCoverRequestsLargerGravatarWithoutWorkspaceCredentials() {
+        val cover = requireNotNull(avatarImageRequest(
+            context, "urn:gravatar:hash", "https://workspace.invalid", credentials, gravatarSizePx = 1080,
+        ))
+        assertEquals("https://secure.gravatar.com/avatar/hash?d=identicon&s=1080", cover.data.toString())
+        assertTrue(cover.httpHeaders.asMap().isEmpty())
+    }
+
     @Test fun avatarComposableUsesUnauthenticatedExternalRequest() {
         AvatarServer().use { external ->
             compose.setContent {

@@ -2,20 +2,16 @@ package com.exordos.workspace.modules.chatuserinfo
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
-import com.exordos.workspace.R
-import com.exordos.workspace.data.EventsRepository
 import com.exordos.workspace.data.EventsRepositoryStore
 import com.exordos.workspace.data.remote.ApiResult
 import com.exordos.workspace.data.remote.WorkspaceAPIClient
 import com.exordos.workspace.data.remote.dto.AddStreamRequest
-import com.exordos.workspace.data.uio.MessageUIO
-import com.exordos.workspace.data.uio.MessagePayloadUIO
 import com.exordos.workspace.data.remote.dto.SendMessageRequest
 import com.exordos.workspace.data.uio.StreamUIO
 import com.exordos.workspace.data.uio.UserUIO
@@ -41,17 +37,27 @@ class ChatUserInfoViewModel(
     private val _createQueryState = MutableStateFlow<QueryState>(QueryState.Idle)
     val createQueryState: StateFlow<QueryState> = _createQueryState
 
-    var createdStream: StreamUIO? = null
+    private var createdConversation: Pair<StreamUIO, Boolean>? = null
 
-    var shouldSendMessage = false
+    fun takeCreatedConversation(): Pair<StreamUIO, Boolean>? {
+        val result = createdConversation
+        createdConversation = null
+        _createQueryState.value = QueryState.Idle
+        return result
+    }
 
-    suspend fun createPrivateStream(user: UserUIO) {
+    suspend fun createPrivateStream(user: UserUIO, forCall: Boolean) {
+        if (_createQueryState.value is QueryState.Loading) return
         _createQueryState.value = QueryState.Loading
-        val response = client.performRequest(AddStreamRequest("Direct", "Private workspace", user.uuid))
-        when(response) {
+        val response = try {
+            client.performRequest(AddStreamRequest("Direct", "Private workspace", user.uuid))
+        } catch (cancelled: CancellationException) {
+            _createQueryState.value = QueryState.Idle
+            throw cancelled
+        }
+        when (response) {
             is ApiResult.Success -> {
-                val newStream = response.value
-                createdStream = newStream
+                createdConversation = response.value to forCall
                 _createQueryState.value = QueryState.Success
             }
             is ApiResult.Error -> {

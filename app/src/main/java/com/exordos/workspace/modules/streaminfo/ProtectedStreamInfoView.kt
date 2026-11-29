@@ -37,6 +37,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -57,6 +58,7 @@ import com.exordos.workspace.modules.encryptedchat.EncryptedChatKeysScreen
 import com.exordos.workspace.modules.share.shareWorkspaceLink
 import com.exordos.workspace.modules.share.workspaceStreamShareLink
 import com.exordos.workspace.ui.Avatar
+import com.exordos.workspace.ui.ChatProfileField
 import com.exordos.workspace.ui.theme.InterFontFamily
 import com.exordos.workspace.ui.theme.LocalWorkspaceColorsPalette
 import java.net.URL
@@ -76,7 +78,7 @@ private val ProtectedMemberStyle = UserRowStyle(
     avatarInitialFontSize = 14.sp,
 )
 
-/** Dedicated protected-channel pages; ordinary channel information stays unchanged. */
+/** Protected channel profile and its permission-scoped settings. */
 @Composable
 fun ProtectedStreamInfoView(viewModel: StreamInfoViewModel, navController: NavHostController) {
     val stream by viewModel.stream.collectAsStateWithLifecycle()
@@ -143,7 +145,9 @@ fun ProtectedStreamInfoView(viewModel: StreamInfoViewModel, navController: NavHo
         }
     }
     LaunchedEffect(deletion.deleted) {
-        if (deletion.deleted) navController.popBackStack<ChatFlow.ChatList>(inclusive = false)
+        if (deletion.deleted) {
+            navController.popBackStack(navController.graph.findStartDestination().id, inclusive = false)
+        }
     }
     LaunchedEffect(stream) {
         if (stream == null || stream?.encryption != true) {
@@ -234,7 +238,19 @@ fun ProtectedStreamInfoView(viewModel: StreamInfoViewModel, navController: NavHo
                 }
                 if (callFailed) ProtectedText(stringResource(R.string.protected_stream_call_failed), ProtectedDelete, Modifier.padding(20.dp))
                 Spacer(Modifier.height(32.dp))
-                CompositionLocalProvider(LocalWorkspaceColorsPalette provides palette.copy(cardBackgroundBase = Color(0xFF373737), divider = ProtectedDivider)) {
+                CompositionLocalProvider(
+                    LocalWorkspaceColorsPalette provides palette.copy(
+                        background = EncryptedChatBackground,
+                        surface = ProtectedField,
+                        textHeaders = Color.White,
+                        textAdditional50 = Color(0xFFABABAB),
+                        iconBase = Color(0xFFABABAB),
+                    ),
+                ) {
+                    val description = details?.description ?: current.description
+                    if (description.isNotBlank()) {
+                        ChatProfileField(R.string.chat_profile_description, description, Modifier.padding(horizontal = 12.dp))
+                    }
                     Box(Modifier.padding(horizontal = 12.dp)) { NotificationButtonsRow(viewModel) }
                 }
                 Spacer(Modifier.height(24.dp))

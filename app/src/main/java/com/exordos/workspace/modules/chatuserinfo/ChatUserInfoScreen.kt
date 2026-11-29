@@ -1,205 +1,136 @@
 package com.exordos.workspace.modules.chatuserinfo
 
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.Scaffold
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
-import coil3.compose.AsyncImage
-import coil3.request.ImageRequest
-import kotlinx.coroutines.launch
-import org.jitsi.meet.sdk.JitsiMeetActivity
-import org.jitsi.meet.sdk.JitsiMeetConferenceOptions
 import com.exordos.workspace.ChatFlow
 import com.exordos.workspace.R
 import com.exordos.workspace.modules.chatdialog.JitsiStyleRoomNameGenerator
 import com.exordos.workspace.modules.chooseserver.QueryState
-import com.exordos.workspace.modules.profile.ProfileViewModel
 import com.exordos.workspace.modules.share.shareWorkspaceLink
 import com.exordos.workspace.modules.share.workspaceUserShareLink
-import com.exordos.workspace.ui.Avatar
+import com.exordos.workspace.ui.ChatProfileAction
+import com.exordos.workspace.ui.ChatProfileField
+import com.exordos.workspace.ui.ChatProfileHero
+import com.exordos.workspace.ui.ChatProfileScaffold
 import com.exordos.workspace.ui.theme.InterFontFamily
 import com.exordos.workspace.ui.theme.LocalWorkspaceColorsPalette
 import java.net.URL
+import kotlinx.coroutines.launch
+import org.jitsi.meet.sdk.JitsiMeetActivity
+import org.jitsi.meet.sdk.JitsiMeetConferenceOptions
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChatUserInfoScreen(
     viewModel: ChatUserInfoViewModel,
-    navController: NavHostController
+    navController: NavHostController,
+    fromDirectChat: Boolean = false,
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val state by viewModel.createQueryState.collectAsStateWithLifecycle()
     val user by viewModel.user.collectAsStateWithLifecycle()
-    val shareLink = workspaceUserShareLink(viewModel.client.userViewModel?.baseUrl?.collectAsState()?.value, user?.uuid)
+    val selectedServer by viewModel.client.requireUserViewModel().selectedServer.collectAsStateWithLifecycle()
+    val server = selectedServer?.takeIf { it.id == viewModel.repo.serverId }
+    val baseUrl = server?.baseUrl.orEmpty()
+    val shareLink = workspaceUserShareLink(baseUrl, viewModel.userUuid)
+    val name = user?.displayableName()?.takeIf { it.isNotBlank() } ?: viewModel.userName
+    val palette = LocalWorkspaceColorsPalette.current
 
     LaunchedEffect(state) {
-        if (state is QueryState.Success) {
-            val createdStream = viewModel.createdStream
-            if (createdStream != null) {
-                val shouldSendMessage = viewModel.shouldSendMessage
-                if (shouldSendMessage) {
-//                    viewModel.shouldSendMessage = false
-                    val roomName = JitsiStyleRoomNameGenerator.generate()
-                    val messageText = "${viewModel.repo.jitsiServerUrl}/${roomName}"
-                    scope.launch {
-                        viewModel.sendTextMessage(messageText, createdStream)
-                    }
-                    val options = JitsiMeetConferenceOptions.Builder()
-                        .setServerURL(URL(viewModel.repo.jitsiServerUrl))
-                        .setRoom(roomName)
-                        .build()
-                    JitsiMeetActivity.launch(context, options)
-                    viewModel.shouldSendMessage = false
-                } else {
-                    viewModel.createdStream = null
-                    navController.navigate(
-                        ChatFlow.ChatDialog(
-                            createdStream.name,
-                            createdStream.uuid,
-                            null,
-                            createdStream.defaultTopicUuid ?: "",
-                            true,
-                            null
-                        )
-                    ) {
-                        popUpTo<ChatFlow.ChatList> {
-                            inclusive = false
-                        }
-                        launchSingleTop = true
-                    }
-                }
+        if (state !is QueryState.Success) return@LaunchedEffect
+        val (stream, forCall) = viewModel.takeCreatedConversation() ?: return@LaunchedEffect
+        if (forCall) {
+            val roomName = JitsiStyleRoomNameGenerator.generate()
+            val messageText = "${viewModel.repo.jitsiServerUrl}/${roomName}"
+            scope.launch { viewModel.sendTextMessage(messageText, stream) }
+            val options = JitsiMeetConferenceOptions.Builder()
+                .setServerURL(URL(viewModel.repo.jitsiServerUrl))
+                .setRoom(roomName)
+                .build()
+            JitsiMeetActivity.launch(context, options)
+        } else {
+            navController.navigate(
+                ChatFlow.ChatDialog(stream.name, stream.uuid, null, stream.defaultTopicUuid.orEmpty(), true, null)
+            ) {
+                popUpTo(navController.graph.findStartDestination().id)
+                launchSingleTop = true
             }
         }
     }
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = LocalWorkspaceColorsPalette.current.background,
-                    titleContentColor = LocalWorkspaceColorsPalette.current.textHeaders,
-                ),
-                expandedHeight = 48.dp,
-                windowInsets = WindowInsets(0, 0, 0, 0),
-                title = {},
-                navigationIcon = {
-                    IconButton(onClick = { navController.popBackStack() }) {
-                        Icon(
-                            painter = painterResource(id = R.drawable.arrow_back),
-                            contentDescription = "Back"
-                        )
-                    }
-                },
-                actions = { }
-            )
-        },
-    ) { innerPadding ->
+
+    ChatProfileScaffold(R.string.chat_profile_contact, { navController.popBackStack() }) { padding ->
         Column(
-            modifier = Modifier.fillMaxSize()
-                .background(LocalWorkspaceColorsPalette.current.background)
-                .padding(16.dp, innerPadding.calculateTopPadding(), 16.dp, innerPadding.calculateBottomPadding()),
-            horizontalAlignment = Alignment.Start,
-            verticalArrangement = Arrangement.Top
+            Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState())
+                .testTag("chat-user-profile"),
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically
+            ChatProfileHero(
+                R.string.chat_profile_contact, name, user?.statusDescription().orEmpty(),
+                onBack = { navController.popBackStack() },
+                accent = palette.primary,
+                avatarUrn = user?.avatar ?: viewModel.avatarUrl,
+                baseUrl = baseUrl,
+                authHeaders = viewModel.client.authHeaders(viewModel.repo.serverId),
+            )
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Avatar(
-                    user?.avatar,
-                    viewModel.client.userViewModel?.baseUrl?.value ?: "",
-                    viewModel.client.authHeaders(),
-                    null,
-                    user?.displayableName() ?: "",
-                    Modifier.padding(end = 8.dp).size(64.dp)
+                val actionsEnabled = user != null && server != null && state !is QueryState.Loading
+                ChatUserActionButtonsRow(
+                    shareEnabled = shareLink != null,
+                    onMessage = {
+                        if (fromDirectChat) navController.popBackStack()
+                        else user?.let { scope.launch { viewModel.createPrivateStream(it, forCall = false) } }
+                    },
+                    onCall = { user?.let { scope.launch { viewModel.createPrivateStream(it, forCall = true) } } },
+                    onShare = { shareLink?.let { shareWorkspaceLink(context, name, it) } },
+                    messageEnabled = fromDirectChat || actionsEnabled,
+                    callEnabled = actionsEnabled,
                 )
-                Column(
-                    horizontalAlignment = Alignment.Start,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    Text(
-                        text = viewModel.userName,
-                        color = LocalWorkspaceColorsPalette.current.textHeaders,
-                        fontSize = 20.sp,
-                        fontFamily = InterFontFamily,
-                        fontWeight = FontWeight.Medium
-                    )
-                    Text(
-                        text = user?.statusDescription() ?: "",
-                        color = LocalWorkspaceColorsPalette.current.textAdditional50,
-                        fontSize = 12.sp,
-                        fontFamily = InterFontFamily,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+
+                if (state is QueryState.Error) {
+                    Text(stringResource(R.string.chat_profile_action_failed), color = palette.textHeaders,
+                        fontFamily = InterFontFamily, fontSize = 14.sp)
+                }
+
+                SelectionContainer {
+                    Column(Modifier.fillMaxWidth().background(palette.surface, RoundedCornerShape(16.dp))) {
+                        user?.username?.takeIf { it.isNotBlank() }?.let {
+                            ChatProfileField(R.string.chat_profile_username, it)
+                        }
+                        user?.statusText?.takeIf { it.isNotBlank() }?.let {
+                            ChatProfileField(R.string.chat_profile_status, listOfNotNull(user?.statusEmoji, it).joinToString(" "))
+                        }
+                        (user?.email ?: viewModel.email).takeIf { it.isNotBlank() }?.let {
+                            ChatProfileField(R.string.chat_profile_email, it)
+                        }
+                        ChatProfileField(R.string.chat_profile_user_id, viewModel.userUuid)
+                    }
                 }
             }
-            ChatUserActionButtonsRow(
-                shareEnabled = shareLink != null,
-                onMessage = {
-                    val currentUser = user
-                    if (currentUser != null) {
-                        scope.launch { viewModel.createPrivateStream(currentUser) }
-                    }
-                            },
-                onCall = {
-                    viewModel.shouldSendMessage = true
-                    val currentUser = user
-                    if (currentUser != null) {
-                        scope.launch { viewModel.createPrivateStream(currentUser) }
-                    }
-                },
-                onShare = {
-                    shareLink?.let { shareWorkspaceLink(context, user?.displayableName() ?: "", it) }
-                }
-            )
-            ProfileRow(
-                "Email",
-                viewModel.email,
-                R.drawable.ic_mail
-            )
-            ProfileRow(
-                "ID пользователя",
-                user?.uuid ?: "",
-                R.drawable.ic_userid
-            )
         }
     }
 }
@@ -209,131 +140,13 @@ internal fun ChatUserActionButtonsRow(
     shareEnabled: Boolean,
     onMessage: () -> Unit,
     onCall: () -> Unit,
-    onShare: () -> Unit
+    onShare: () -> Unit,
+    messageEnabled: Boolean = true,
+    callEnabled: Boolean = true,
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Button(
-            onClick = onMessage,
-            modifier = Modifier
-                .weight(1f)
-                .height(64.dp),
-            shape = RoundedCornerShape(8.dp),
-            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = LocalWorkspaceColorsPalette.current.cardBackgroundBase,
-                contentColor = LocalWorkspaceColorsPalette.current.iconBase
-            )
-        ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Icon(
-                    painter = painterResource(id = R.drawable.chat_bubble),
-                    contentDescription = null,
-                    modifier = Modifier.size(24.dp)
-                )
-                Text(
-                    text = "Написать",
-                    fontSize = 12.sp,
-                    fontFamily = InterFontFamily,
-                    maxLines = 1
-                )
-            }
-        }
-        Button(
-            onClick = onCall,
-            modifier = Modifier
-                .weight(1f)
-                .height(64.dp),
-            shape = RoundedCornerShape(8.dp),
-            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = LocalWorkspaceColorsPalette.current.cardBackgroundBase,
-                contentColor = LocalWorkspaceColorsPalette.current.iconBase
-            )
-        ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Icon(
-                    painter = painterResource(id = R.drawable.call),
-                    contentDescription = null,
-                    modifier = Modifier.size(24.dp)
-                )
-                Text(
-                    text = "Позвонить",
-                    fontSize = 12.sp,
-                    fontFamily = InterFontFamily,
-                    maxLines = 1
-                )
-            }
-        }
-        Button(
-            onClick = onShare,
-            enabled = shareEnabled,
-            modifier = Modifier
-                .weight(1f)
-                .height(64.dp),
-            shape = RoundedCornerShape(8.dp),
-            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = LocalWorkspaceColorsPalette.current.cardBackgroundBase,
-                contentColor = LocalWorkspaceColorsPalette.current.iconBase,
-                disabledContainerColor = LocalWorkspaceColorsPalette.current.cardBackgroundBase,
-                disabledContentColor = LocalWorkspaceColorsPalette.current.iconDisable
-            )
-        ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Icon(
-                    painter = painterResource(id = R.drawable.ic_share),
-                    contentDescription = null,
-                    modifier = Modifier.size(24.dp)
-                )
-                Text(
-                    text = "Поделиться",
-                    fontSize = 12.sp,
-                    fontFamily = InterFontFamily,
-                    maxLines = 1
-                )
-            }
-        }
-    }
-}
-
-@Composable
-fun ProfileRow(
-    title: String,
-    text: String,
-    imageId: Int
-) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
-            .padding(vertical = 8.dp)
-    ) {
-        Image(
-            painter = painterResource(id = imageId),
-            contentDescription = null,
-            modifier = Modifier
-                .padding(end = 16.dp)
-        )
-        Column(
-            horizontalAlignment = Alignment.Start
-        ) {
-            Text(
-                text = title,
-                color = LocalWorkspaceColorsPalette.current.textAdditional30,
-                fontSize = 12.sp,
-                fontFamily = InterFontFamily,
-            )
-            Text(
-                text = text,
-                color = LocalWorkspaceColorsPalette.current.textHeaders,
-                fontSize = 14.sp,
-                fontFamily = InterFontFamily,
-            )
-        }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        ChatProfileAction(R.drawable.chat_bubble, R.string.chat_profile_write, Modifier.weight(1f), messageEnabled, onMessage)
+        ChatProfileAction(R.drawable.call, R.string.chat_profile_call, Modifier.weight(1f), callEnabled, onCall)
+        ChatProfileAction(R.drawable.ic_share, R.string.chat_profile_share, Modifier.weight(1f), shareEnabled, onShare)
     }
 }

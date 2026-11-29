@@ -115,6 +115,7 @@ import com.exordos.workspace.ui.theme.LocalWorkspaceColorsPalette
 import java.net.URL
 import java.util.Locale
 import androidx.compose.ui.platform.LocalLocale
+import androidx.compose.ui.semantics.Role
 import kotlinx.coroutines.flow.distinctUntilChanged
 import net.fellbaum.jemoji.EmojiManager
 import com.exordos.workspace.ChatFlow
@@ -375,27 +376,35 @@ fun ChatDialogScreen(
                     expandedHeight = 60.dp,
                     windowInsets = WindowInsets(0, 0, 0, 0),
                     title = {
+                        val profileStream = stream
+                        val contactUuid = profileStream?.takeUnless { it.encryption }?.directUserUuid
+                            ?.takeIf { viewModel.isDirectMessages && it.isNotBlank() }
+                        val contact = directUser?.takeIf { it.uuid == contactUuid }
+                        val profileDescription = stringResource(if (contactUuid != null) R.string.chat_profile_open_contact
+                            else R.string.chat_profile_open_channel)
                         Column(
                             verticalArrangement = Arrangement.Center,
                             modifier = Modifier
-                            .clickable(
-                                onClick = {
-                                    val user = viewModel.user
-                                    if (user != null) {
-    //                                    navController.navigate(
-    //                                        ChatFlow.ChatUserInfo(
-    //                                            user.fullName,
-    //                                            "${user.userId}",
-    //                                            user.avatarUrl ?: "",
-    //                                            user.email
-    //                                        )
-    //                                    )
+                                .testTag("conversation-profile-action")
+                                .clickable(
+                                    enabled = profileStream != null && !selectionMode,
+                                    role = Role.Button,
+                                    onClickLabel = profileDescription,
+                                ) {
+                                    if (contactUuid != null) {
+                                        navController.navigate(ChatFlow.ChatUserInfo(
+                                            contact?.displayableName() ?: profileStream.name,
+                                            contactUuid, contact?.avatar.orEmpty(), contact?.email.orEmpty(),
+                                        ))
+                                        navController.currentBackStackEntry?.savedStateHandle
+                                            ?.set(ChatFlow.PROFILE_FROM_DIRECT_CHAT, true)
+                                    } else {
+                                        navController.navigate(ChatFlow.StreamInfo(viewModel.chatId, viewModel.topicUuid))
                                     }
-                                }
-                            )
+                                },
                         ) {
                             val title = if (viewModel.isDirectMessages) {
-                                stream?.name ?: viewModel.chatTitle
+                                directUser?.displayableName()?.takeIf { it.isNotBlank() } ?: stream?.name ?: viewModel.chatTitle
                             } else {
                                 viewModel.topicName ?: viewModel.chatTitle
                             }
