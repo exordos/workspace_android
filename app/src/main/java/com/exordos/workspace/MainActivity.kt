@@ -247,6 +247,7 @@ class MainActivity : ComponentActivity() {
         app.workspaceApiClient.attachUserViewModel(userState)
 
         pendingDeepLink = intent.deeplinkOrNull()
+        // Only a fresh launch can open a share from its intent.
         if (savedInstanceState == null) incomingShare.receive(intent)
         setContent {
             WorkspaceApp(

@@ -155,10 +155,9 @@ internal class IncomingShareViewModel : ViewModel() {
         queued = null
     }
 
-    fun send(session: IncomingShareSession, destination: ForwardDestination, encrypted: Boolean) {
-        if (mutableSession.value !== session || !session.delivery.state.value.canEdit) return
-        session.encrypted = encrypted
-        viewModelScope.launch { session.delivery.send(destination) }
+    fun send(session: IncomingShareSession, destination: ForwardDestination, encrypted: Boolean, text: String) {
+        if (mutableSession.value !== session) return
+        viewModelScope.launch { session.send(destination, encrypted, text) }
     }
 
     fun verify(session: IncomingShareSession) {
@@ -196,8 +195,8 @@ internal class IncomingShareSession(
     var recipient by mutableStateOf<IncomingShareRecipient?>(null)
     private val files = mutableListOf<File>()
     val organization get() = owner.serverConfig().name
-    var text = share.text
-    var encrypted = false
+    private var outgoingText = ""
+    private var encrypted = false
 
     private val encryptedAccess = ForwardEncryptedAccess(context, api, repo, owner.userUuid)
     // Map opaque local keys to external URIs without passing a URI to the Workspace API.
@@ -234,6 +233,13 @@ internal class IncomingShareSession(
         },
     )
 
+    suspend fun send(destination: ForwardDestination, encrypted: Boolean, text: String) {
+        if (!delivery.state.value.canEdit) return
+        this.encrypted = encrypted
+        outgoingText = text
+        delivery.send(destination)
+    }
+
     suspend inline fun <reified D : Any, reified R : Any, U> request(
         request: UIORequest<D, R, U, ApiError>, uncertain: Boolean = false,
     ): ApiResult<U, ApiError> {
@@ -260,6 +266,7 @@ internal class IncomingShareSession(
 
     private suspend fun prepare(target: ForwardDestination): String {
         requireAccount(false)
+        val text = outgoingText
         if (text.isBlank() && share.uris.isEmpty()) throw ForwardPreparationFailure(R.string.incoming_share_invalid)
         val streams = (request(StreamsRequest()) as? ApiResult.Success)?.value
             ?: throw ForwardPreparationFailure(R.string.forward_load_chats_failed)

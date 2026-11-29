@@ -8,8 +8,8 @@ import android.net.Uri
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotDisplayed
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasAnyAncestor
-import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDisplayed
@@ -27,7 +27,6 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.exordos.workspace.MainActivity
-import com.exordos.workspace.R
 import com.exordos.workspace.WorkspaceApplication
 import com.exordos.workspace.data.ServerConfig
 import com.exordos.workspace.data.TokenPair
@@ -46,6 +45,7 @@ import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
@@ -67,6 +67,7 @@ class IncomingShareUiTest {
     private val app = context.applicationContext as WorkspaceApplication
     private lateinit var fixture: LoopbackWorkspaceServer
     private lateinit var accountId: String
+    private val catalogAvailable = AtomicBoolean(true)
     private val messages = ConcurrentLinkedQueue<MessageCreateData>()
     private val uploaded = ConcurrentHashMap<String, ForwardFileRecord>()
     private val persisted = AtomicReference<MessageResponse>()
@@ -89,7 +90,7 @@ class IncomingShareUiTest {
     }
 
     @Test
-    fun coldShareShowsPreviewAndPostsEditedTextOnlyAfterExplicitConfirmation() {
+    fun coldShareResetsEditsOnRecreationAndSendsTheCurrentTextOnConfirmation() {
         val share = Intent(context, MainActivity::class.java).apply {
             action = Intent.ACTION_SEND
             type = "text/plain"
@@ -102,7 +103,9 @@ class IncomingShareUiTest {
             compose.onNodeWithTag("incoming-share-text").performTextReplacement("Edited link https://example.org/cassi")
             activity.recreate()
             waitFor("incoming-share-send")
-            compose.onNodeWithText("Edited link https://example.org/cassi").assertIsDisplayed()
+            compose.onNodeWithText("https://example.org/cassi").assertIsDisplayed()
+            compose.onNodeWithText("Edited link https://example.org/cassi").assertDoesNotExist()
+            compose.onNodeWithTag("incoming-share-text").performTextReplacement("Edited link https://example.org/cassi")
             compose.onNodeWithTag("incoming-share-send").performClick()
             compose.waitUntil(15_000) { readBack.contains(RETURNED) }
             assertEquals(1, messages.size)
@@ -132,9 +135,7 @@ class IncomingShareUiTest {
             waitFor("messenger-stream-$DIRECT")
             displayed("messenger-stream-$DIRECT").performClick()
             compose.onNodeWithText("First, cancel").assertIsDisplayed()
-            val cancel = hasText(context.getString(R.string.message_delete_cancel))
-            val confirmation = hasAnyAncestor(hasAnyDescendant(hasTestTag("incoming-share-send")))
-            compose.onNode(cancel and confirmation).performClick()
+            compose.onNodeWithTag("incoming-share-clear-recipient").performClick()
             compose.waitUntil(10_000) { compose.onAllNodesWithTag("incoming-share-send").fetchSemanticsNodes().isEmpty() }
             assertTrue(messages.isEmpty())
             share("Second, send")
@@ -287,6 +288,71 @@ class IncomingShareUiTest {
     }
 
     @Test
+    fun selectedTopicOpensTheComposerBelowTheCatalogAndChangingRecipientResetsTheEdit() {
+        val share = Intent(context, MainActivity::class.java).apply {
+            action = Intent.ACTION_SEND
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, "https://example.org/cassi")
+        }
+        ActivityScenario.launch<MainActivity>(share).use {
+            waitFor("messenger-stream-$CHANNEL")
+            val composer = compose.onNodeWithTag("incoming-share-composer")
+            val catalog = compose.onNodeWithTag("folder_pages")
+            composer.assertDoesNotExist()
+            displayed("messenger-stream-$CHANNEL").performClick()
+            waitFor("messenger-topic-$TOPIC")
+            composer.assertDoesNotExist()
+            compose.onNodeWithTag("messenger-topic-$TOPIC").performClick()
+
+            composer.assertIsDisplayed()
+            catalog.assertIsDisplayed()
+            val editorBounds = composer.fetchSemanticsNode().boundsInRoot
+            val catalogBounds = catalog.fetchSemanticsNode().boundsInRoot
+            assertTrue("The editor must sit below the recipient catalog", editorBounds.top >= catalogBounds.bottom)
+            compose.onNodeWithTag("incoming-share-text").performTextReplacement("Edited share")
+            compose.onNodeWithText("CASSI Personal").performClick()
+            compose.onNode(hasText("CASSI Personal") and isSelected()).assertIsDisplayed()
+            composer.assertIsDisplayed()
+            displayed("messenger-stream-$DIRECT").performClick()
+            compose.onNodeWithTag("incoming-share-destination").also {
+                it.assertIsDisplayed()
+                it.assertTextEquals("CASSI sample direct chat")
+            }
+            compose.onNodeWithText("Edited share").assertDoesNotExist()
+            compose.onNodeWithText("https://example.org/cassi").assertIsDisplayed()
+            compose.onNodeWithTag("incoming-share-text").performTextReplacement("Edit before closing")
+            compose.onNodeWithTag("incoming-share-clear-recipient").performClick()
+            composer.assertDoesNotExist()
+            catalog.assertIsDisplayed()
+            displayed("messenger-stream-$DIRECT").performClick()
+            compose.onNodeWithText("https://example.org/cassi").assertIsDisplayed()
+            compose.onNodeWithText("Edit before closing").assertDoesNotExist()
+            assertTrue(messages.isEmpty())
+        }
+    }
+
+    @Test
+    fun failingCatalogShowsAnErrorAndRetryLoadsTheRecipients() {
+        catalogAvailable.set(false)
+        val share = Intent(context, MainActivity::class.java).apply {
+            action = Intent.ACTION_SEND
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, "Catalog retry fixture")
+        }
+        ActivityScenario.launch<MainActivity>(share).use {
+            val insideShare = hasAnyAncestor(hasTestTag("incoming-share"))
+            val retry = compose.onNode(hasText("Повторить запрос") and insideShare)
+            compose.waitUntil(15_000) { retry.isDisplayed() }
+            compose.onNode(hasText("Что-то пошло не так") and insideShare).assertIsDisplayed()
+            compose.onNodeWithTag("messenger-stream-$CHANNEL").assertDoesNotExist()
+            catalogAvailable.set(true)
+            retry.performClick()
+            waitFor("messenger-stream-$CHANNEL")
+            assertTrue(messages.isEmpty())
+        }
+    }
+
+    @Test
     fun unsupportedUriAndClipDataFallbackAreValidatedBeforeSending() {
         val unsafe = IncomingShare.from(Intent(Intent.ACTION_SEND).apply {
             type = "application/pdf"
@@ -344,6 +410,9 @@ class IncomingShareUiTest {
     }
 
     private fun respond(request: LoopbackWorkspaceServer.Request): LoopbackWorkspaceServer.Response {
+        if (request.path.endsWith("/streams/") && !catalogAvailable.get()) {
+            return LoopbackWorkspaceServer.Response("{}", status = 503)
+        }
         val body = when (request.path.substringAfter("/api/workspace/v1/messenger/")) {
             "server_settings/" -> Json.encodeToString(ServerSettingsResponseData(
                 email_auth_enabled = false, realmName = "Share fixture", realmUrl = fixture.url, realmIcon = "", meetUrl = "",

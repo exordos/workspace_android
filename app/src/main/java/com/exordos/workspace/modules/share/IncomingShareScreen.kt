@@ -2,20 +2,24 @@ package com.exordos.workspace.modules.share
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -30,9 +34,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -51,6 +59,7 @@ import com.exordos.workspace.modules.chooseserver.QueryState
 import com.exordos.workspace.modules.chatdialog.ForwardDeliveryStatus
 import com.exordos.workspace.modules.chatdialog.ForwardDestination
 import com.exordos.workspace.modules.chatdialog.ForwardUncertainActions
+import com.exordos.workspace.modules.chatdialog.MessageComposerRow
 import com.exordos.workspace.modules.chatdialog.forwardStreamTitle
 import com.exordos.workspace.ui.theme.LocalWorkspaceColorsPalette
 import kotlinx.coroutines.launch
@@ -151,7 +160,15 @@ private fun IncomingShareDialog(session: IncomingShareSession, messenger: ChatVi
         value = share.uris.map { session.fileName(it) }
     }
 
-    Dialog(onDismissRequest = back, properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false)) {
+    Dialog(
+        onDismissRequest = back,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnClickOutside = false,
+            decorFitsSystemWindows = false,
+        ),
+    ) {
+        val focus = LocalFocusManager.current
         BackHandler(onBack = back)
         Column(Modifier.fillMaxSize().background(colors.background).safeDrawingPadding().testTag("incoming-share")) {
             Row(
@@ -167,34 +184,41 @@ private fun IncomingShareDialog(session: IncomingShareSession, messenger: ChatVi
             MessengerCatalog(
                 messenger,
                 modifier = Modifier.weight(1f),
-                enabled = delivery.canEdit && recipient == null,
+                enabled = delivery.canEdit,
                 onRecipientSelected = { stream, topicUuid, topicName ->
-                    if (delivery.canEdit) session.recipient = IncomingShareRecipient(stream, topicUuid, topicName)
+                    if (delivery.canEdit) {
+                        focus.clearFocus()
+                        session.recipient = IncomingShareRecipient(stream, topicUuid, topicName)
+                    }
                 },
             )
-            when (delivery.status) {
-                ForwardDeliveryStatus.SENDING, ForwardDeliveryStatus.VERIFYING ->
-                    Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator()
-                    }
-                ForwardDeliveryStatus.UNCERTAIN -> ForwardUncertainActions(
-                    onVerify = { model.verify(session) },
-                    onAbandon = close,
-                )
-                else -> Unit
-            }
-            if (recipient != null && delivery.canEdit) {
+            if (recipient != null) {
                 val stream = recipient.stream
                 val chatTitle = forwardStreamTitle(stream, users)
                 val topicName = recipient.topicName
-                ShareConfirmation(
-                    session = session,
-                    destination = if (topicName == null) chatTitle else "$chatTitle · $topicName",
-                    fileNames = fileNames,
-                    error = delivery.error?.let { stringResource(it) },
-                    onCancel = { session.recipient = null },
-                    onSend = { model.send(session, ForwardDestination(stream.uuid, recipient.topicUuid), stream.encryption) },
-                )
+                key(stream.uuid, recipient.topicUuid) {
+                    ShareMessageComposer(
+                        session = session,
+                        destination = if (topicName == null) chatTitle else "$chatTitle · $topicName",
+                        fileNames = fileNames,
+                        error = delivery.error?.let { stringResource(it) },
+                        canEdit = delivery.canEdit,
+                        busy = delivery.busy,
+                        onClearRecipient = {
+                            focus.clearFocus()
+                            session.recipient = null
+                        },
+                        onSend = { text ->
+                            if (session.recipient == recipient) {
+                                focus.clearFocus()
+                                model.send(session, ForwardDestination(stream.uuid, recipient.topicUuid), stream.encryption, text)
+                            }
+                        },
+                    )
+                }
+                if (delivery.status == ForwardDeliveryStatus.UNCERTAIN) {
+                    ForwardUncertainActions(onVerify = { model.verify(session) }, onAbandon = close)
+                }
             } else if (delivery.error != null) {
                 Text(stringResource(requireNotNull(delivery.error)), Modifier.padding(12.dp), color = colors.indicatorRed)
             }
@@ -203,47 +227,97 @@ private fun IncomingShareDialog(session: IncomingShareSession, messenger: ChatVi
 }
 
 @Composable
-private fun ShareConfirmation(
+private fun ShareMessageComposer(
     session: IncomingShareSession,
     destination: String,
     fileNames: List<String>,
     error: String?,
-    onCancel: () -> Unit,
-    onSend: () -> Unit,
+    canEdit: Boolean,
+    busy: Boolean,
+    onClearRecipient: () -> Unit,
+    onSend: (String) -> Unit,
 ) {
     val colors = LocalWorkspaceColorsPalette.current
-    var text by remember { mutableStateOf(session.text) }
-    val fileCount = session.share.uris.size
-    AlertDialog(
-        onDismissRequest = onCancel,
-        containerColor = colors.messageBackground,
-        title = { Text(destination, color = colors.textHeaders) },
-        text = {
-            Column(Modifier.heightIn(max = 340.dp).verticalScroll(rememberScrollState())) {
-                Text(session.organization, Modifier.padding(bottom = 8.dp), color = colors.textAdditional50)
-                OutlinedTextField(
-                    value = text,
-                    onValueChange = { if (it.length <= SHARE_TEXT_LIMIT) { text = it; session.text = it } },
-                    label = { Text(stringResource(R.string.incoming_share_message)) },
-                    maxLines = 5,
-                    modifier = Modifier.fillMaxWidth().testTag("incoming-share-text"),
-                )
-                if (fileCount > 0) {
-                    Text(pluralStringResource(R.plurals.incoming_share_files, fileCount, fileCount),
-                        Modifier.padding(top = 12.dp), color = colors.textHeaders)
-                    fileNames.forEach { Text(it, color = colors.textHeaders) }
+    var text by remember {
+        mutableStateOf(TextFieldValue(session.share.text, selection = TextRange(session.share.text.length)))
+    }
+    Surface(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)
+            .testTag("incoming-share-composer"),
+        shape = RoundedCornerShape(16.dp),
+        color = colors.surface,
+        contentColor = colors.textHeaders,
+        shadowElevation = 2.dp,
+    ) {
+        Column {
+            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(start = 12.dp, top = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        destination,
+                        modifier = Modifier.testTag("incoming-share-destination"),
+                        color = colors.textHeaders,
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        session.organization,
+                        color = colors.textAdditional50,
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
-                if (error != null) Text(error, Modifier.padding(top = 12.dp), color = colors.indicatorRed)
+                IconButton(
+                    onClick = onClearRecipient,
+                    enabled = canEdit,
+                    modifier = Modifier.testTag("incoming-share-clear-recipient"),
+                ) {
+                    Icon(
+                        painterResource(R.drawable.ic_close_small),
+                        contentDescription = stringResource(R.string.incoming_share_clear_recipient),
+                    )
+                }
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onCancel) { Text(stringResource(R.string.message_delete_cancel)) }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = onSend, enabled = text.isNotBlank() || fileCount > 0,
-                modifier = Modifier.testTag("incoming-share-send"),
-            ) { Text(stringResource(R.string.incoming_share_send)) }
-        },
-    )
+            if (fileNames.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    fileNames.forEach { name ->
+                        Row(
+                            modifier = Modifier.background(colors.background, RoundedCornerShape(8.dp))
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(painterResource(R.drawable.attach_file), null, Modifier.size(16.dp))
+                            Text(name, color = colors.textHeaders, style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                        }
+                    }
+                }
+            }
+            if (error != null) {
+                Text(error, Modifier.padding(horizontal = 12.dp), color = colors.indicatorRed,
+                    style = MaterialTheme.typography.bodySmall)
+            }
+            MessageComposerRow(
+                value = text,
+                onValueChange = { if (canEdit && it.text.length <= SHARE_TEXT_LIMIT) text = it },
+                onSend = { onSend(text.text) },
+                sendDescription = stringResource(R.string.incoming_share_send),
+                canSend = canEdit && (text.text.isNotBlank() || session.share.uris.isNotEmpty()),
+                inputEnabled = canEdit,
+                placeholder = stringResource(R.string.incoming_share_message),
+                inputModifier = Modifier.testTag("incoming-share-text"),
+                sendModifier = Modifier.testTag("incoming-share-send"),
+            )
+        }
+    }
 }

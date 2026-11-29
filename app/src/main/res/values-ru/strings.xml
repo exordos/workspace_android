@@ -39,16 +39,11 @@
     <string name="incoming_share_title">Поделиться в Workspace</string>
     <string name="incoming_share_message">Сообщение</string>
     <string name="incoming_share_send">Отправить</string>
+    <string name="incoming_share_clear_recipient">Убрать получателя</string>
     <string name="incoming_share_invalid">Не удалось прочитать данные для отправки в Workspace.</string>
     <string name="incoming_share_attachment_unreadable">Не удалось прочитать вложение. Поделитесь им ещё раз из исходного приложения.</string>
     <string name="incoming_share_storage">На устройстве недостаточно места для подготовки вложений.</string>
     <string name="incoming_share_account_changed">Учётная запись Workspace изменилась. Поделитесь данными ещё раз, чтобы выбрать получателя.</string>
     <string name="incoming_share_attachment_limit">В одном сообщении может быть до 32 вложений.</string>
     <string name="incoming_share_too_much_text">Сообщение слишком длинное. Сократите текст и попробуйте ещё раз.</string>
-    <plurals name="incoming_share_files">
-        <item quantity="one">%d вложение</item>
-        <item quantity="few">%d вложения</item>
-        <item quantity="many">%d вложений</item>
-        <item quantity="other">%d вложения</item>
-    </plurals>
 </resources>
