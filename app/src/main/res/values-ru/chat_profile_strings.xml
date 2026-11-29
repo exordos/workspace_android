@@ -1,0 +1,28 @@
+<resources>
+    <string name="chat_profile_contact">Профиль пользователя</string>
+    <string name="chat_profile_channel">Профиль канала</string>
+    <string name="chat_profile_chat">Информация о чате</string>
+    <string name="chat_profile_about">Информация</string>
+    <string name="chat_profile_members">Участники</string>
+    <string name="chat_profile_members_empty">Список участников недоступен</string>
+    <string name="chat_profile_add_members">Добавить участников</string>
+    <string name="chat_profile_with_online">%1$s, %2$d онлайн</string>
+    <string name="chat_profile_write">Написать</string>
+    <string name="chat_profile_call">Позвонить</string>
+    <string name="chat_profile_share">Поделиться</string>
+    <string name="chat_profile_share_channel">Поделиться каналом</string>
+    <string name="chat_profile_back_to_chat">В чат</string>
+    <string name="chat_profile_action_failed">Не удалось открыть личный чат. Попробуйте ещё раз.</string>
+    <string name="chat_profile_username">Имя пользователя</string>
+    <string name="chat_profile_status">Статус</string>
+    <string name="chat_profile_email">Email</string>
+    <string name="chat_profile_user_id">ID пользователя</string>
+    <string name="chat_profile_description">Описание канала</string>
+    <string name="chat_profile_notifications">Уведомления</string>
+    <string name="chat_profile_notifications_scope">Для всего канала</string>
+    <string name="chat_profile_notifications_mentions">Только упоминания</string>
+    <string name="chat_profile_notifications_muted">Без уведомлений</string>
+    <string name="chat_profile_notifications_all">Все сообщения</string>
+    <string name="chat_profile_open_contact">Открыть профиль пользователя</string>
+    <string name="chat_profile_open_channel">Открыть профиль канала</string>
+</resources>
