@@ -152,6 +152,10 @@ import com.exordos.workspace.modules.ownusersettings.OwnUserSettingsView
 import com.exordos.workspace.modules.ownusersettings.OwnUserSettingsViewModel
 import com.exordos.workspace.modules.projects.ProjectsScreen
 import com.exordos.workspace.modules.projects.ProjectsViewModel
+import com.exordos.workspace.modules.share.IncomingShareHost
+import com.exordos.workspace.modules.share.IncomingShareViewModel
+import com.exordos.workspace.modules.share.deleteAbandonedIncomingShareFiles
+import com.exordos.workspace.modules.share.isIncomingShare
 import com.exordos.workspace.modules.streaminfo.StreamInfoView
 import com.exordos.workspace.modules.streaminfo.StreamInfoViewModel
 import com.exordos.workspace.modules.visualsettings.VisualSettingsScreen
@@ -174,6 +178,7 @@ class WorkspaceApplication : Application(), Configuration.Provider {
 
     override fun onCreate() {
         super.onCreate()
+        appScope.launch(Dispatchers.IO) { deleteAbandonedIncomingShareFiles(cacheDir) }
         val pushEnabled = resources.getBoolean(R.bool.push_enabled)
         // A previous SDK initialization may have left Play services as the notification delegate.
         FirebaseMessaging.getInstance().setNotificationDelegationEnabled(pushEnabled)
@@ -233,6 +238,7 @@ class MainActivity : ComponentActivity() {
     private val userState by viewModels<UserViewModel> {
         UserViewModelFactory(app.serverRepository)
     }
+    private val incomingShare by viewModels<IncomingShareViewModel>()
     private var pendingDeepLink by mutableStateOf<String?>(null)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -241,6 +247,7 @@ class MainActivity : ComponentActivity() {
         app.workspaceApiClient.attachUserViewModel(userState)
 
         pendingDeepLink = intent.deeplinkOrNull()
+        if (savedInstanceState == null) incomingShare.receive(intent)
         setContent {
             WorkspaceApp(
                 apiClient = app.workspaceApiClient,
@@ -252,16 +259,21 @@ class MainActivity : ComponentActivity() {
                     intent.removeExtra("deeplink")
                     intent.data = null
                 },
+                overlay = { IncomingShareHost(incomingShare, app.workspaceApiClient, app.eventsRepositoryStore) },
             )
         }
     }
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (intent.isIncomingShare()) {
+            incomingShare.receive(intent)
+            return
+        }
         setIntent(intent)
         pendingDeepLink = intent.deeplinkOrNull()
     }
 }
-private fun Intent.deeplinkOrNull(): String? = getStringExtra("deeplink")
+private fun Intent.deeplinkOrNull(): String? = if (isIncomingShare()) null else getStringExtra("deeplink")
 val LocalBottomBarVisible = staticCompositionLocalOf<(Boolean) -> Unit> {
     error("LocalBottomBarVisible not provided")
 }
@@ -275,6 +287,7 @@ fun WorkspaceApp(
     userState: UserViewModel,
     pendingDeepLink: String?,
     onDeepLinkHandled: () -> Unit,
+    overlay: @Composable () -> Unit = {},
 ) {
     WokspaceTheme {
         CompositionLocalProvider(UserState provides userState) {
@@ -284,6 +297,7 @@ fun WorkspaceApp(
                 pendingDeepLink = pendingDeepLink,
                 onDeepLinkHandled = onDeepLinkHandled,
             )
+            overlay()
         }
     }
 }

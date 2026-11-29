@@ -414,6 +414,7 @@ internal fun ForwardRecipientPicker(
     participantCount: Int? = null,
     onlineCount: Int? = null,
     folderItems: Map<String, List<FolderItemUIO>> = emptyMap(),
+    title: String = stringResource(R.string.messages_forward),
 ) {
     val colors = LocalWorkspaceColorsPalette.current
     val actualFolders = folders.filter { it.systemType != "all" && !folderItems[it.uuid].isNullOrEmpty() }
@@ -437,7 +438,7 @@ internal fun ForwardRecipientPicker(
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(
-                    text = if (selectedStream == null) stringResource(R.string.messages_forward) else forwardStreamTitle(selectedStream, users),
+                    text = if (selectedStream == null) title else forwardStreamTitle(selectedStream, users),
                     color = colors.textHeaders, fontFamily = InterFontFamily, fontWeight = FontWeight.Medium,
                     fontSize = 15.sp, lineHeight = 20.sp, letterSpacing = 0.sp,
                     maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,

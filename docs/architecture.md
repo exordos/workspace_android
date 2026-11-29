@@ -198,6 +198,15 @@ the client rejects HTTPS-to-HTTP redirects. `modules/share/WorkspaceShare.kt` bu
 contact and channel links from the exact origin and UUID. These are web links;
 the manifest's launcher does not declare a general VIEW handler.
 
+Android shares enter through the launcher’s `SEND` and `SEND_MULTIPLE` filters.
+The receive flow waits for a verified Workspace account and displays the
+destination picker and confirmation. It retains the draft across activity
+recreation in its ViewModel. Attachments require Android content URI read
+grants. After confirmation, they stage in bounded buffers and use the existing
+stream-scoped upload and verification contract. The share pins its requests to
+the selected account and confirms the message by reading back the server’s UUID.
+Protected destinations use the existing encrypted message runtime.
+
 The FCM service lives in `data/MyFirebaseMessagingService.kt`; notification
 intents pass `deeplink` to `MainActivity`. The bouncer's `BaseChatMessage` emits
 non-negative decimal `workspace_message_id` values; `RemoveNotificationMessage`

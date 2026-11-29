@@ -6,5 +6,13 @@
             android:exported="true"
             android:label="CASSI share receiver"
             android:theme="@android:style/Theme.NoDisplay" />
+        <activity
+            android:name="com.exordos.workspace.sharefixture.IncomingShareSenderActivity"
+            android:exported="true" />
+        <provider
+            android:name="com.exordos.workspace.sharefixture.IncomingShareFixtureProvider"
+            android:authorities="${applicationId}.incoming-share-fixture"
+            android:exported="false"
+            android:grantUriPermissions="true" />
     </application>
 </manifest>

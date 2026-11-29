@@ -71,21 +71,38 @@ internal data class ForwardDeliveryState(
     val canEdit: Boolean get() = status == ForwardDeliveryStatus.EDITING
 }
 
-/** No optimistic success and no second POST after an ambiguous first attempt. */
 internal class MessageForwarding(
     val sources: List<MessageUIO>,
+    currentUserUuid: String,
+    post: suspend (String, ForwardDestination, String) -> ApiResult<SendMessageResponse, ApiError>,
+    read: suspend (String) -> ApiResult<List<MessageUIO>, ApiError>,
+    onConfirmed: suspend (MessageUIO) -> Unit,
+    newUuid: () -> String = { UUID.randomUUID().toString() },
+    prepare: suspend (ForwardDestination) -> String = { requireNotNull(buildWorkspaceForwardMarkdown(sources)) },
+    verificationUuid: (String, ForwardDestination) -> String = { canonical, _ -> canonical },
+    verifyContent: suspend (MessageUIO, ForwardDestination, String) -> Boolean = { message, _, expected ->
+        message.payload.kind == "markdown" && message.payload.content == expected
+    },
+) : VerifiedMessageDelivery(currentUserUuid, post, read, onConfirmed, newUuid, prepare, verificationUuid, verifyContent) {
+    init {
+        requireNotNull(buildWorkspaceForwardMarkdown(sources))
+    }
+}
+
+/** No optimistic success and no second POST after an ambiguous first attempt. */
+internal open class VerifiedMessageDelivery(
     private val currentUserUuid: String,
     private val post: suspend (String, ForwardDestination, String) -> ApiResult<SendMessageResponse, ApiError>,
     private val read: suspend (String) -> ApiResult<List<MessageUIO>, ApiError>,
     private val onConfirmed: suspend (MessageUIO) -> Unit,
     private val newUuid: () -> String = { UUID.randomUUID().toString() },
-    private val prepare: suspend (ForwardDestination) -> String = { requireNotNull(buildWorkspaceForwardMarkdown(sources)) },
+    private val prepare: suspend (ForwardDestination) -> String,
     private val verificationUuid: (String, ForwardDestination) -> String = { canonical, _ -> canonical },
     private val verifyContent: suspend (MessageUIO, ForwardDestination, String) -> Boolean = { message, _, expected ->
         message.payload.kind == "markdown" && message.payload.content == expected
     },
 ) {
-    private var content = requireNotNull(buildWorkspaceForwardMarkdown(sources))
+    private var content = ""
     private val mutex = Mutex()
     private var destination: ForwardDestination? = null
     val pendingDestination: ForwardDestination? get() = destination

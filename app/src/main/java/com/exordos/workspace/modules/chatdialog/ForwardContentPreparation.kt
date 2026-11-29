@@ -310,6 +310,13 @@ internal class ForwardEncryptedAccess(
         return result
     }
 
+    suspend fun requireSendingKey(target: ForwardDestination) {
+        withRuntime(target.streamUuid, target.topicUuid) { runtime ->
+            val key = runtime.readySession().state.value.sendingKeyUuid
+            if (key == null) throw ForwardPreparationFailure(R.string.encrypted_chat_key_unavailable)
+        }
+    }
+
     suspend fun send(target: ForwardDestination, canonicalUuid: String, markdown: String): MessageUIO {
         requireCurrent()
         if (repo.streams.first().none { it.uuid == target.streamUuid && it.encryption && !it.isArchived })

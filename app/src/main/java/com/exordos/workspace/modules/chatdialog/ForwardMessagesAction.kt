@@ -1,5 +1,6 @@
 package com.exordos.workspace.modules.chatdialog
 
+import android.content.ComponentName
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -21,6 +22,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import com.exordos.workspace.MainActivity
 import com.exordos.workspace.R
 import com.exordos.workspace.UserViewModel
 import com.exordos.workspace.data.EventsRepository
@@ -70,6 +72,7 @@ internal fun ForwardMessagesAction(
             }
             val chooser = Intent.createChooser(external, chooserTitle).apply {
                 putExtra(Intent.EXTRA_INITIAL_INTENTS, arrayOf(internal))
+                putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, arrayOf(ComponentName(context, MainActivity::class.java)))
             }
             preparing = false
             launcher.launch(chooser)
