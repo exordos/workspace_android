@@ -7,6 +7,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.isSelected
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -30,6 +31,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -53,12 +55,35 @@ class ChatFolderNavigationTest {
         if (::server.isInitialized) server.close()
     }
 
+    @Test fun systemFoldersUseTheirOwnMembershipWhenTheServerMarksThemAll() {
+        openChat(includeSystemFolders = true)
+        assertTrue(isChatVisible("Direct chat"))
+        assertTrue(isChatVisible("General channel"))
+
+        compose.onNodeWithText("Personal").performClick()
+        assertFolder(PERSONAL_FOLDER, "Personal")
+        assertFalse("A public channel is visible in Personal", isChatVisible("General channel"))
+        assertFalse(isChatVisible("Work channel"))
+        assertTrue(isChatVisible("Direct chat"))
+
+        pages.performTouchInput { swipeLeft() }
+        assertFolder(CHANNELS_FOLDER, "Channels")
+        assertFalse("A direct chat is visible in Channels", isChatVisible("Direct chat"))
+        assertTrue(isChatVisible("General channel"))
+        assertTrue(isChatVisible("Work channel"))
+
+        compose.onNodeWithText("Everything").performClick()
+        assertFolder(ALL_FOLDER, "Everything")
+        assertTrue(isChatVisible("General channel"))
+        assertTrue(isChatVisible("Direct chat"))
+    }
+
     @Test fun swipesAndTabsSelectTheSameFoldersAndLeaveVerticalScrollingAndTopicsWorking() {
         openChat(extraChannels = 24)
         general.assertIsDisplayed()
         pages.performTouchInput { swipeUp() }
         general.assertIsNotDisplayed()
-        assertFolder("all", "Everything")
+        assertFolder(ALL_FOLDER, "Everything")
 
         pages.performTouchInput { swipeLeft() }
         assertFolder("empty", "Empty folder")
@@ -75,7 +100,7 @@ class ChatFolderNavigationTest {
         compose.onNodeWithText("Empty folder").performClick()
         assertFolder("empty", "Empty folder")
         pages.performTouchInput { swipeRight() }
-        assertFolder("all", "Everything")
+        assertFolder(ALL_FOLDER, "Everything")
     }
 
     @Test fun aRealtimeBadgeUpdateDoesNotMoveEitherPageUnderTheFinger() {
@@ -89,7 +114,7 @@ class ChatFolderNavigationTest {
             runBlocking { account.repo.didReceiveFolderEvent(allFolder(unread = 7), "updated") }
             compose.waitUntil(5_000) { model.folders.value.firstOrNull()?.unreadCount == 7 }
             assertEquals(position, empty.fetchSemanticsNode().positionInRoot.x, 0.5f)
-            assertEquals("all", account.repo.currentlySelectedFolder.value?.uuid)
+            assertEquals(ALL_FOLDER, account.repo.currentlySelectedFolder.value?.uuid)
         } finally {
             pages.performTouchInput { up() }
         }
@@ -157,13 +182,13 @@ class ChatFolderNavigationTest {
         try {
             val dragged = indicatorMiddle()
             assertTrue("The underline should follow the page during the drag", dragged > initial + 10f)
-            assertEquals("all", account.repo.currentlySelectedFolder.value?.uuid)
+            assertEquals(ALL_FOLDER, account.repo.currentlySelectedFolder.value?.uuid)
             pages.performTouchInput { moveTo(center.copy(x = width * 0.76f), delayMillis = 180) }
             assertTrue("The underline should follow a change of direction", indicatorMiddle() < dragged - 10f)
         } finally {
             pages.performTouchInput { up() }
         }
-        assertFolder("all", "Everything")
+        assertFolder(ALL_FOLDER, "Everything")
     }
 
     @Test fun bringingTheSelectedTabIntoViewDoesNotInterruptTheNextPan() {
@@ -215,7 +240,7 @@ class ChatFolderNavigationTest {
         compose.onNodeWithText(workTab).performClick()
         assertFolder("work", workTab)
         runBlocking { account.repo.removeFolder("work") }
-        assertFolder("all", "Everything")
+        assertFolder(ALL_FOLDER, "Everything")
         general.assertIsDisplayed()
         pages.performTouchInput { swipeLeft() }
         assertFolder("empty", "Empty folder")
@@ -231,18 +256,33 @@ class ChatFolderNavigationTest {
     private fun indicatorMiddle() = compose.onNodeWithTag("folder_tab_indicator")
         .assertIsDisplayed().fetchSemanticsNode().boundsInRoot.center.x
 
-    private fun openChat(extraChannels: Int = 0, startWithCachedFolders: Boolean = false) {
+    private fun isChatVisible(title: String): Boolean = compose.onAllNodesWithText(title).let { nodes ->
+        nodes.fetchSemanticsNodes().indices.any { nodes[it].isDisplayed() }
+    }
+
+    private fun openChat(extraChannels: Int = 0, startWithCachedFolders: Boolean = false, includeSystemFolders: Boolean = false) {
         val emptyDate = if (startWithCachedFolders) date else "2026-01-02T00:00:00Z"
         val emptyFolder = """{"uuid":"empty","title":"Empty folder","unread_count":0,"system_type":"created",
              "created_at":"$emptyDate","folder_items":[]}"""
         val orderedFolders = if (startWithCachedFolders) "$emptyFolder,${allFolder()}" else "${allFolder()},$emptyFolder"
         val person = """{"uuid":"person","username":"Fixture","status":"active","avatar":""}"""
+        val systemFolders = if (includeSystemFolders) """
+            ,{"uuid":"$PERSONAL_FOLDER","title":"Personal","unread_count":0,"system_type":"all",
+              "created_at":"2026-01-01T00:00:01Z","folder_items":[
+                 {"uuid":"item-personal","folder_uuid":"$PERSONAL_FOLDER","stream_uuid":"direct","chat_type":"private","unread_count":0}
+              ]},
+             {"uuid":"$CHANNELS_FOLDER","title":"Channels","unread_count":0,"system_type":"all",
+              "created_at":"2026-01-01T00:00:02Z","folder_items":[
+                 {"uuid":"item-general","folder_uuid":"$CHANNELS_FOLDER","stream_uuid":"general","chat_type":"stream","unread_count":0},
+                 {"uuid":"item-work","folder_uuid":"$CHANNELS_FOLDER","stream_uuid":"work-channel","chat_type":"stream","unread_count":0}
+              ]}""" else ""
         val folders = """[$orderedFolders,
             {"uuid":"work","title":"$workTab","unread_count":0,"system_type":"created",
              "created_at":"2026-01-03T00:00:00Z","folder_items":[
                  {"uuid":"item","folder_uuid":"work","stream_uuid":"work-channel","chat_type":"stream","unread_count":0}
-             ]}]"""
+             ]}$systemFolders]"""
         val streams = (listOf(stream("general", "General channel"), stream("work-channel", "Work channel")) +
+            listOfNotNull(stream("direct", "Direct chat", isPrivate = true).takeIf { includeSystemFolders }) +
             List(extraChannels) { stream("extra-$it", "Extra channel $it") }).joinToString(",", "[", "]")
         val topics = """[{"uuid":"topic","stream_uuid":"work-channel","name":"Work topic","color":1,
             "updated_at":"$date","unread_count":0,"active_unread_count":0,
@@ -264,7 +304,7 @@ class ChatFolderNavigationTest {
             account = WorkspaceTestAccount.create(server.url)
             if (startWithCachedFolders) {
                 account.repo.setInitialFolders(listOf(
-                    FolderUIO("all", "Everything", 0, "all", date),
+                    FolderUIO(ALL_FOLDER, "Everything", 0, "all", date),
                     FolderUIO("empty", "Empty folder", 0, "created", emptyDate),
                     FolderUIO("work", workTab, 0, "created", "2026-01-03T00:00:00Z"),
                 ))
@@ -280,17 +320,23 @@ class ChatFolderNavigationTest {
         if (startWithCachedFolders) {
             compose.waitUntil(5_000) { compose.onNode(hasText("Everything") and isSelected()).isDisplayed() }
         } else {
-            assertFolder("all", "Everything")
-            general.assertIsDisplayed()
+            assertFolder(ALL_FOLDER, "Everything")
+            assertTrue(isChatVisible("General channel"))
         }
     }
 
     private fun allFolder(unread: Int = 0) =
-        """{"uuid":"all","title":"Everything","unread_count":$unread,"system_type":"all",
+        """{"uuid":"$ALL_FOLDER","title":"Everything","unread_count":$unread,"system_type":"all",
             "created_at":"$date","folder_items":[]}"""
 
-    private fun stream(uuid: String, title: String) =
+    private fun stream(uuid: String, title: String, isPrivate: Boolean = false) =
         """{"uuid":"$uuid","name":"$title","updated_at":"$date","unread_count":0,
-            "active_unread_count":0,"passive_unread_count":0,"private":false,"color":0,
+            "active_unread_count":0,"passive_unread_count":0,"private":$isPrivate,"color":0,
             "notification_mode":"all_messages"}"""
+
+    private companion object {
+        const val ALL_FOLDER = "00000000-0000-0000-0000-000000000000"
+        const val PERSONAL_FOLDER = "00000000-0000-0000-0000-000000000001"
+        const val CHANNELS_FOLDER = "00000000-0000-0000-0000-000000000002"
+    }
 }

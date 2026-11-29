@@ -56,6 +56,9 @@ import java.time.Instant
 import kotlin.collections.sortedByDescending
 import kotlin.math.roundToInt
 
+// The API marks All chats, Personal, and Channels with the same system type.
+private const val ALL_CHATS_FOLDER_UUID = "00000000-0000-0000-0000-000000000000"
+
 @Composable
 internal fun ChatWithTopics(
     chatViewModel: ChatViewModel,
@@ -90,7 +93,7 @@ internal fun ChatWithTopics(
             Box(Modifier.fillMaxSize()) {
                 FolderPages(pages, keys, enabled) { index ->
                     val folder = folders.getOrNull(index)
-                    val folderStreams = if (folder == null || folder.systemType == "all") {
+                    val folderStreams = if (folder == null || folder.uuid == ALL_CHATS_FOLDER_UUID) {
                         streams
                     } else {
                         val items by remember(chatViewModel, folder.uuid) {
