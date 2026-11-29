@@ -55,12 +55,19 @@ internal fun avatarImageRequest(
     avatarUrn: String?,
     baseUrl: String,
     authHeaders: List<AuthHeader>,
+    gravatarSizePx: Int? = null,
 ): ImageRequest? {
     val url = UrnParser.parseUrl(avatarUrn, baseUrl) ?: return null
+    val namespace = UrnParser.namespace(avatarUrn)
+    val imageUrl = if (namespace == "gravatar" && gravatarSizePx != null) {
+        "$url&s=${gravatarSizePx.coerceIn(1, 2048)}"
+    } else {
+        url
+    }
     return ImageRequest.Builder(context)
-        .data(url)
+        .data(imageUrl)
         .apply {
-            if (UrnParser.namespace(avatarUrn) == "image" && isWorkspaceImageOrigin(baseUrl, url)) {
+            if (namespace == "image" && isWorkspaceImageOrigin(baseUrl, imageUrl)) {
                 httpHeaders(NetworkHeaders.Builder().apply {
                     authHeaders.forEach { set(it.title, it.value) }
                 }.build())

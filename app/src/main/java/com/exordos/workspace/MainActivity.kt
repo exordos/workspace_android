@@ -68,6 +68,8 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.NavGraphBuilder
+import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
@@ -598,15 +600,13 @@ fun HomeNavigation(
         }
         composable<HomeFlow.ChatDialog> {
             val args = it.toRoute<HomeFlow.ChatDialog>()
-            val storage = AttachmentStorage(
-                context = LocalContext.current,
-                client = workspaceApiClient,
+            ConversationDestination(
+                ChatFlow.ChatDialog(args.title, args.chatId, args.topicName, args.topicUuid,
+                    args.isDirectMessages, args.userId, args.firstUnreadMessageUuid),
+                navController, workspaceApiClient, eventsRepositoryStore, user,
             )
-            Log.d("RepoCheck", "chatnav repo instance = ${System.identityHashCode(eventsRepositoryStore)}")
-            val chatDialogViewModelFactory = remember { ChatDialogViewModelFactory(workspaceApiClient, user, args.title, args.chatId, args.topicName, args.topicUuid, args.isDirectMessages, eventsRepositoryStore, args.userId, storage, args.firstUnreadMessageUuid) }
-            val chatDialogViewModel: ChatDialogViewModel = viewModel(factory = chatDialogViewModelFactory)
-            ChatDialogScreen(chatDialogViewModel, navController)
         }
+        conversationDestinations(navController, workspaceApiClient, eventsRepositoryStore, user)
     }
 }
 
@@ -655,17 +655,7 @@ fun ChatNavigation(
         composable<ChatFlow.ChatList> {
             ChatScreen(chatViewModel, navController)
         }
-        composable<ChatFlow.ChatDialog> {
-            val args = it.toRoute<ChatFlow.ChatDialog>()
-            Log.d("RepoCheck", "chatnav repo instance = ${System.identityHashCode(eventsRepositoryStore)}")
-            val storage = AttachmentStorage(
-                context = LocalContext.current,
-                client = workspaceApiClient,
-            )
-            val chatDialogViewModelFactory = remember { ChatDialogViewModelFactory(workspaceApiClient, user, args.title, args.chatId, args.topicName, args.topicUuid, args.isDirectMessages, eventsRepositoryStore, args.userId, storage, args.firstUnreadMessageUuid) }
-            val chatDialogViewModel: ChatDialogViewModel = viewModel(factory = chatDialogViewModelFactory)
-            ChatDialogScreen(chatDialogViewModel, navController)
-        }
+        conversationDestinations(navController, workspaceApiClient, eventsRepositoryStore, user)
         composable<ChatFlow.ChatTopic> {
             val args = it.toRoute<ChatFlow.ChatTopic>()
 
@@ -673,22 +663,6 @@ fun ChatNavigation(
             val chatTopicsViewModel: TopicsViewModel = viewModel(factory = chatTopicsViewModelFactory)
             TopicsScreen(chatTopicsViewModel, navController)
         }
-        composable<ChatFlow.ChatUserInfo> {
-            val args = it.toRoute<ChatFlow.ChatUserInfo>()
-            Log.d("RepoCheck", "chatnav repo instance = ${System.identityHashCode(eventsRepositoryStore)}")
-            val chatUserInfoViewModelFactory = remember { ChatUserInfoViewModelFactory(workspaceApiClient, args.userName, args.userId, args.avatarUrl, args.email, eventsRepositoryStore) }
-            val chatUserInfoViewModel: ChatUserInfoViewModel = viewModel(factory = chatUserInfoViewModelFactory)
-            ChatUserInfoScreen(chatUserInfoViewModel, navController)
-        }
-
-        composable<ChatFlow.StreamInfo> {
-            val args = it.toRoute<ChatFlow.StreamInfo>()
-            val infoContext = LocalContext.current.applicationContext
-            val streamInfoViewModelFactory = remember { StreamInfoViewModelFactory(workspaceApiClient, args.streamUuid, args.topicUuid, eventsRepositoryStore, infoContext) }
-            val streamInfoViewModel: StreamInfoViewModel = viewModel(factory = streamInfoViewModelFactory)
-            StreamInfoView(streamInfoViewModel, navController)
-        }
-
         composable<ChatFlow.CreateBase> {
             val creationBaseViewModelFactory = remember { CreationBaseViewModelFactory(eventsRepositoryStore) }
             var creationBaseViewModel: CreationBaseViewModel = viewModel(factory = creationBaseViewModelFactory)
@@ -705,13 +679,59 @@ fun ChatNavigation(
             val createDirectStreamViewModel: CreateDirectStreamViewModel = viewModel(factory = createDirectStreamViewModelFactory)
             CreateDirectStreamView(createDirectStreamViewModel, navController)
         }
-        composable<ChatFlow.AddUsersToStream> {
-            val args = it.toRoute<ChatFlow.AddUsersToStream>()
-            val addUsersToStreamViewModelFactory = remember { AddUsersToStreamViewModelFactory(workspaceApiClient, args.streamUuid, eventsRepositoryStore) }
-            val addUsersToStreamViewModel: AddUsersToStreamViewModel = viewModel(factory = addUsersToStreamViewModelFactory)
-            AddUsersToStreamView(addUsersToStreamViewModel, navController)
-        }
     }
+}
+
+internal fun NavGraphBuilder.conversationDestinations(
+    navController: NavHostController,
+    workspaceApiClient: WorkspaceAPIClient,
+    eventsRepositoryStore: EventsRepositoryStore,
+    user: UserViewModel,
+) {
+    composable<ChatFlow.ChatDialog> {
+        ConversationDestination(it.toRoute(), navController, workspaceApiClient, eventsRepositoryStore, user)
+    }
+    composable<ChatFlow.ChatUserInfo> {
+        val args = it.toRoute<ChatFlow.ChatUserInfo>()
+        val chatUserInfoViewModelFactory = remember { ChatUserInfoViewModelFactory(workspaceApiClient, args.userName, args.userId, args.avatarUrl, args.email, eventsRepositoryStore) }
+        val chatUserInfoViewModel: ChatUserInfoViewModel = viewModel(factory = chatUserInfoViewModelFactory)
+        val fromDirectChat = it.savedStateHandle.get<Boolean>(ChatFlow.PROFILE_FROM_DIRECT_CHAT) == true
+        ChatUserInfoScreen(chatUserInfoViewModel, navController, fromDirectChat)
+    }
+
+    composable<ChatFlow.StreamInfo> {
+        val args = it.toRoute<ChatFlow.StreamInfo>()
+        val infoContext = LocalContext.current.applicationContext
+        val streamInfoViewModelFactory = remember { StreamInfoViewModelFactory(workspaceApiClient, args.streamUuid, args.topicUuid, eventsRepositoryStore, infoContext) }
+        val streamInfoViewModel: StreamInfoViewModel = viewModel(factory = streamInfoViewModelFactory)
+        StreamInfoView(streamInfoViewModel, navController)
+    }
+
+    composable<ChatFlow.AddUsersToStream> {
+        val args = it.toRoute<ChatFlow.AddUsersToStream>()
+        val addUsersToStreamViewModelFactory = remember { AddUsersToStreamViewModelFactory(workspaceApiClient, args.streamUuid, eventsRepositoryStore) }
+        val addUsersToStreamViewModel: AddUsersToStreamViewModel = viewModel(factory = addUsersToStreamViewModelFactory)
+        AddUsersToStreamView(addUsersToStreamViewModel, navController)
+    }
+}
+
+@Composable
+private fun ConversationDestination(
+    args: ChatFlow.ChatDialog,
+    navController: NavHostController,
+    workspaceApiClient: WorkspaceAPIClient,
+    eventsRepositoryStore: EventsRepositoryStore,
+    user: UserViewModel,
+) {
+    val context = LocalContext.current
+    val factory = remember(args, context, workspaceApiClient, eventsRepositoryStore, user) {
+        val storage = AttachmentStorage(context, workspaceApiClient)
+        ChatDialogViewModelFactory(workspaceApiClient, user, args.title, args.chatId, args.topicName,
+            args.topicUuid, args.isDirectMessages, eventsRepositoryStore, args.userId, storage,
+            args.firstUnreadMessageUuid)
+    }
+    val conversation: ChatDialogViewModel = viewModel(factory = factory)
+    ChatDialogScreen(conversation, navController)
 }
 
 @Composable

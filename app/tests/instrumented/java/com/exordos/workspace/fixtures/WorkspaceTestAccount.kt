@@ -57,7 +57,7 @@ class WorkspaceTestAccount private constructor(
     }
 
     companion object {
-        suspend fun create(url: String, index: Int = 0): WorkspaceTestAccount {
+        suspend fun create(url: String, index: Int = 0, projectUuid: String = "project"): WorkspaceTestAccount {
             val context = InstrumentationRegistry.getInstrumentation().targetContext
             val directory = File(context.cacheDir, "cassi-account-${UUID.randomUUID()}").apply { mkdirs() }
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -70,7 +70,7 @@ class WorkspaceTestAccount private constructor(
             val tokens = SecureTokenStore(context)
             val events = EventsRepositoryStore(tokens, api, context)
             val preferences = ServerRepository(store, tokens, events, scope)
-            val config = ServerConfig("cassi-account-${UUID.randomUUID()}", url, "", "CASSI test", projectUuid = "project")
+            val config = ServerConfig("cassi-account-${UUID.randomUUID()}", url, "", "CASSI test", projectUuid = projectUuid)
             preferences.addServer(config, TokenPair("cassi-fixture-$index", "cassi-fixture-refresh"))
             val user = UserViewModel(preferences)
             api.attachUserViewModel(user)

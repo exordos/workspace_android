@@ -1,6 +1,5 @@
 package com.exordos.workspace.modules.streaminfo
 
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -9,38 +8,45 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -56,312 +62,210 @@ import com.exordos.workspace.data.remote.AuthHeader
 import com.exordos.workspace.modules.share.shareWorkspaceLink
 import com.exordos.workspace.modules.share.workspaceStreamShareLink
 import com.exordos.workspace.ui.Avatar
+import com.exordos.workspace.ui.ChatProfileAction
+import com.exordos.workspace.ui.ChatProfileField
+import com.exordos.workspace.ui.ChatProfileHero
+import com.exordos.workspace.ui.ChatProfileScaffold
 import com.exordos.workspace.ui.theme.InterFontFamily
 import com.exordos.workspace.ui.theme.LocalWorkspaceColorsPalette
-import kotlin.collections.count
-import kotlin.collections.mapNotNull
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun StreamInfoView(
     viewModel: StreamInfoViewModel,
-    navController: NavHostController
+    navController: NavHostController,
 ) {
-
-    val streamSnapshot by viewModel.stream.collectAsStateWithLifecycle()
-    if (streamSnapshot?.encryption == true || viewModel.hasMountedProtectedStream) {
+    val stream by viewModel.stream.collectAsStateWithLifecycle()
+    if (stream?.encryption == true || viewModel.hasMountedProtectedStream) {
         ProtectedStreamInfoView(viewModel, navController)
         return
     }
     val topic by viewModel.topic.collectAsStateWithLifecycle()
     val streamBindings by viewModel.streamBindings.collectAsStateWithLifecycle()
     val users by viewModel.users.collectAsStateWithLifecycle()
+    val selectedServer by viewModel.client.requireUserViewModel().selectedServer.collectAsStateWithLifecycle()
+    val server = selectedServer?.takeIf { it.id == viewModel.repo.serverId }
+    val baseUrl = server?.baseUrl.orEmpty()
+    val authHeaders = viewModel.client.authHeaders(viewModel.repo.serverId)
     val context = LocalContext.current
-//    val profile = viewModel.repo.users.collectAsState().value.firstOrNull { it.userId.toString() == viewModel.userId }
-
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = LocalWorkspaceColorsPalette.current.background,
-                    titleContentColor = LocalWorkspaceColorsPalette.current.textHeaders,
-                ),
-                expandedHeight = 48.dp,
-                windowInsets = WindowInsets(0, 0, 0, 0),
-                title = {},
-                navigationIcon = {
-                    IconButton(onClick = { navController.popBackStack() }) {
-                        Icon(
-                            painter = painterResource(id = R.drawable.arrow_back),
-                            contentDescription = stringResource(R.string.stream_info_back)
-                        )
-                    }
-                },
-                actions = { }
-            )
-        },
-    ) { innerPadding ->
-        val stream = streamSnapshot
-        if (stream == null) {
-            Box(Modifier.fillMaxSize().padding(innerPadding).background(LocalWorkspaceColorsPalette.current.background),
-                contentAlignment = Alignment.Center) {
-                Text(stringResource(R.string.stream_info_unavailable), color = LocalWorkspaceColorsPalette.current.textAdditional50,
+    val palette = LocalWorkspaceColorsPalette.current
+    val tabs = rememberSaveable(viewModel.streamUuid) { mutableIntStateOf(0) }
+    ChatProfileScaffold(
+        if (stream?.directUserUuid == null) R.string.chat_profile_channel else R.string.chat_profile_chat,
+        { navController.popBackStack() },
+        showToolbar = stream == null,
+    ) { padding ->
+        val current = stream
+        if (current == null) {
+            Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
+                Text(stringResource(R.string.stream_info_unavailable), color = palette.textAdditional50,
                     fontFamily = InterFontFamily, modifier = Modifier.padding(24.dp))
             }
-            return@Scaffold
+            return@ChatProfileScaffold
         }
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(LocalWorkspaceColorsPalette.current.background)
-                .padding(
-                    16.dp,
-                    innerPadding.calculateTopPadding(),
-                    16.dp,
-                    innerPadding.calculateBottomPadding()
-                )
-                .verticalScroll(rememberScrollState()),
-            horizontalAlignment = Alignment.Start,
-            verticalArrangement = Arrangement.Top
+
+        val bindings = remember(streamBindings) { streamBindings.distinctBy { it.userUuid } }
+        val usersByUuid = remember(users) { users.associateBy { it.uuid } }
+        val online = bindings.count { usersByUuid[it.userUuid]?.status == "active" }
+        val count = pluralStringResource(R.plurals.participants_count, bindings.size, bindings.size)
+        val subtitle = when {
+            bindings.isEmpty() -> ""
+            online > 0 -> stringResource(R.string.chat_profile_with_online, count, online)
+            else -> count
+        }
+        val shareLink = workspaceStreamShareLink(baseUrl, server?.projectUuid.orEmpty(), current.uuid)
+        LazyColumn(
+            Modifier.fillMaxSize().padding(padding).testTag("channel-profile"),
+            contentPadding = PaddingValues(bottom = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Avatar(
-                    null,
-                    viewModel.client.userViewModel?.baseUrl?.value ?: "",
-                    viewModel.client.authHeaders(),
-                    stream.color,
-                    stream.name,
-                    Modifier
-                        .padding(end = 12.dp)
-                        .size(64.dp)
+            item {
+                val accent = if (current.color == 0) palette.primary else Color(0xFF000000 or (current.color.toLong() and 0xFFFFFF))
+                ChatProfileHero(
+                    if (current.directUserUuid == null) R.string.chat_profile_channel else R.string.chat_profile_chat,
+                    current.name,
+                    subtitle,
+                    onBack = { navController.popBackStack() },
+                    accent = accent,
                 )
-                Column {
-                    Text(
-                        text = stream.name,
-                        color = LocalWorkspaceColorsPalette.current.textHeaders,
-                        fontSize = 20.sp,
-                        fontFamily = InterFontFamily,
-                        fontWeight = FontWeight.Medium
-                    )
-                    if (streamBindings.isNotEmpty()) {
-                        val currentBindedOnlineUsers = streamBindings.mapNotNull { binding -> users.firstOrNull { binding.userUuid == it.uuid && it.status == "active" } }
-                        var baseText = context.resources.getQuantityString(
-                            R.plurals.participants_count, streamBindings.size, streamBindings.size
-                        )
-                        if (currentBindedOnlineUsers.count() > 0) {
-                            baseText += ", ${currentBindedOnlineUsers.count()} онлайн"
+            }
+            item {
+                ActionButtonsRow(
+                    shareEnabled = shareLink != null,
+                    onShare = { shareLink?.let { shareWorkspaceLink(context, current.name, it) } },
+                    onChat = { navController.popBackStack() },
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
+            }
+            stickyHeader {
+                val selectedSurface = lerp(palette.surface, palette.primary, 0.19f)
+                Box(Modifier.fillMaxWidth().background(palette.background).padding(horizontal = 16.dp, vertical = 2.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(palette.surface)
+                            .selectableGroup().padding(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        listOf(R.string.chat_profile_about, R.string.chat_profile_members).forEachIndexed { index, label ->
+                            val selected = tabs.intValue == index
+                            Box(
+                                Modifier.weight(1f).clip(RoundedCornerShape(14.dp))
+                                    .background(if (selected) selectedSurface else Color.Transparent)
+                                    .selectable(selected, role = Role.Tab) { tabs.intValue = index }
+                                    .heightIn(min = 48.dp).padding(horizontal = 6.dp, vertical = 4.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    stringResource(label), fontFamily = InterFontFamily, fontSize = 14.sp,
+                                    color = if (selected) palette.textHeaders else palette.textAdditional50,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
                         }
-                        Text(
-                            baseText,
-                            color = LocalWorkspaceColorsPalette.current.textAdditional30,
-                            fontSize = 14.sp,
-                            fontFamily = InterFontFamily,
-                        )
                     }
                 }
             }
-            val shareLink = workspaceStreamShareLink(
-                viewModel.client.userViewModel?.baseUrl?.value ?: "",
-                viewModel.client.userViewModel?.selectedServer?.value?.projectUuid ?: "",
-                stream.uuid
-            )
-            ActionButtonsRow(
-                shareEnabled = shareLink != null,
-                onShare = { shareLink?.let { shareWorkspaceLink(context, stream.name, it) } }
-            )
-            NotificationButtonsRow(viewModel)
-            val summary = topic?.summary
-            if (summary != null) {
-                TopicSummary(summary)
+            if (tabs.intValue == 0) {
+                if (current.description.isNotBlank()) item {
+                    SelectionContainer(Modifier.padding(horizontal = 16.dp)) {
+                        ChatProfileField(R.string.chat_profile_description, current.description,
+                            Modifier.background(palette.surface, RoundedCornerShape(16.dp)))
+                    }
+                }
+                item {
+                    Box(Modifier.padding(horizontal = 16.dp)) { NotificationButtonsRow(viewModel) }
+                }
+                topic?.summary?.takeIf { it.isNotBlank() }?.let { summary ->
+                    item { Box(Modifier.padding(horizontal = 16.dp)) { TopicSummary(summary) } }
+                }
+            } else {
+                if (!current.isArchived) item {
+                    TextButton(
+                        onClick = { navController.navigate(ChatFlow.AddUsersToStream(viewModel.streamUuid)) },
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                    ) {
+                        Icon(painterResource(R.drawable.ic_person_add), null, Modifier.size(20.dp), tint = palette.iconBase)
+                        Text(stringResource(R.string.chat_profile_add_members), Modifier.padding(start = 8.dp),
+                            color = palette.textHeaders, fontFamily = InterFontFamily)
+                    }
+                }
+                val members = bindings.filter { it.userUuid in usersByUuid }
+                if (members.isEmpty()) item {
+                    Text(stringResource(R.string.chat_profile_members_empty), color = palette.textAdditional50,
+                        fontFamily = InterFontFamily, modifier = Modifier.padding(16.dp))
+                }
+                items(members, key = { it.userUuid }) { binding ->
+                    val user = usersByUuid.getValue(binding.userUuid)
+                    UserRow(user, baseUrl, authHeaders, navController,
+                        modifier = Modifier.padding(horizontal = 16.dp).clip(RoundedCornerShape(14.dp))
+                            .background(palette.surface),
+                        style = UserRowStyle(contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            textSpacing = 3.dp, avatarInitialFontSize = 16.sp, dividerColor = Color.Transparent),
+                        trailing = {
+                            val role = when (binding.role) {
+                                "owner" -> R.string.protected_stream_owner
+                                "administrator" -> R.string.protected_stream_admin
+                                else -> null
+                            }
+                            if (role != null) Text(stringResource(role), color = palette.textAdditional50,
+                                fontFamily = InterFontFamily, fontSize = 12.sp)
+                        },
+                    )
+                }
             }
-            BoundUsers(viewModel, navController)
         }
     }
 }
 
 @Composable
-fun ActionButtonsRow(
+internal fun ActionButtonsRow(
     shareEnabled: Boolean,
-    onShare: () -> Unit
+    onShare: () -> Unit,
+    onChat: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Button(
-            onClick = onShare,
-            enabled = shareEnabled,
-            modifier = Modifier
-                .weight(1f)
-                .height(52.dp),
-            shape = RoundedCornerShape(8.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = LocalWorkspaceColorsPalette.current.cardBackgroundBase,
-                contentColor = LocalWorkspaceColorsPalette.current.iconBase,
-                disabledContainerColor = LocalWorkspaceColorsPalette.current.cardBackgroundBase,
-                disabledContentColor = LocalWorkspaceColorsPalette.current.iconDisable
-            )
-        ) {
-            Icon(
-                painter = painterResource(id = R.drawable.ic_share),
-                contentDescription = "Поделиться стримом"
-            )
+    Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (onChat != null) {
+            ChatProfileAction(R.drawable.chat_bubble, R.string.chat_profile_back_to_chat, Modifier.weight(1f), onClick = onChat)
         }
+        ChatProfileAction(R.drawable.ic_share, R.string.chat_profile_share_channel, Modifier.weight(1f), shareEnabled, onShare)
     }
 }
 
+private enum class StreamNotificationOption(val mode: String, val label: Int, val icon: Int) {
+    MENTIONS("mentions_only", R.string.chat_profile_notifications_mentions, R.drawable.ic_mentions),
+    MUTED("muted", R.string.chat_profile_notifications_muted, R.drawable.ic_notifications_off_large),
+    ALL("all_messages", R.string.chat_profile_notifications_all, R.drawable.ic_notifications_large),
+}
+
 @Composable
-fun NotificationButtonsRow(
-    viewModel: StreamInfoViewModel
-) {
+fun NotificationButtonsRow(viewModel: StreamInfoViewModel) {
     val stream = viewModel.stream.collectAsStateWithLifecycle().value ?: return
     val scope = rememberCoroutineScope()
-    Column {
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                "Уведомления",
-                color = LocalWorkspaceColorsPalette.current.textHeaders,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Medium
-            )
-            Text(
-                "(Для всего чата)",
-                color = LocalWorkspaceColorsPalette.current.textAdditional30,
-                fontSize = 12.sp,
-                fontFamily = InterFontFamily,
-            )
-        }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 4.dp)
-                .border(
-                    width = 1.dp,
-                    color = LocalWorkspaceColorsPalette.current.divider,
-                    shape = RoundedCornerShape(8.dp)
-                )
-                .padding(vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Button(
-                onClick = {
-                    scope.launch {
-                        viewModel.setStreamNotificationMode("mentions_only")
-                    }
-                },
-                modifier = Modifier
-                    .weight(1f)
-                    .height(36.dp),
-                shape = RoundedCornerShape(8.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (stream.notificationMode == "mentions_only")  LocalWorkspaceColorsPalette.current.cardBackgroundBase else Color.Transparent,
-                    contentColor = LocalWorkspaceColorsPalette.current.iconBase
-                )
-            ) {
-                Icon(
-                    painter = painterResource(id = R.drawable.ic_mentions),
-                    contentDescription = "Call"
-                )
-            }
-            Button(
-                onClick = {
-                    scope.launch {
-                        viewModel.setStreamNotificationMode("muted")
-                    }
-                },
-                modifier = Modifier
-                    .weight(1f)
-                    .height(36.dp),
-                shape = RoundedCornerShape(8.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (stream.notificationMode == "muted")  LocalWorkspaceColorsPalette.current.cardBackgroundBase else Color.Transparent,
-                    contentColor = LocalWorkspaceColorsPalette.current.iconBase
-                )
-            ) {
-                Icon(
-                    painter = painterResource(id = R.drawable.ic_notifications_off_large),
-                    contentDescription = "Chat"
-                )
-            }
-            Button(
-                onClick = {
-                    scope.launch {
-                        viewModel.setStreamNotificationMode("all_messages")
-                    }
-                },
-                modifier = Modifier
-                    .weight(1f)
-                    .height(36.dp),
-                shape = RoundedCornerShape(8.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (stream.notificationMode == "all_messages")  LocalWorkspaceColorsPalette.current.cardBackgroundBase else Color.Transparent,
-                    contentColor = LocalWorkspaceColorsPalette.current.iconBase
-                )
-            ) {
-                Icon(
-                    painter = painterResource(id = R.drawable.ic_notifications_large),
-                    contentDescription = "Chat"
-                )
-            }
-        }
-    }
-}
-
-@Composable
-fun BoundUsers(
-    viewModel: StreamInfoViewModel,
-    navController: NavHostController
-) {
-    val streamBindings by viewModel.streamBindings.collectAsStateWithLifecycle()
-    val users by viewModel.users.collectAsStateWithLifecycle()
-    val selectedServer by viewModel.client.requireUserViewModel().selectedServer.collectAsStateWithLifecycle()
-    val baseUrl = selectedServer?.takeIf { it.id == viewModel.repo.serverId }?.baseUrl.orEmpty()
-    val authHeaders = viewModel.client.authHeaders(viewModel.repo.serverId)
-    Column {
-        Row(
-            verticalAlignment = Alignment.Bottom
-        ) {
-            Text(
-                "Участники",
-                color = LocalWorkspaceColorsPalette.current.textHeaders,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Medium
-            )
-            Spacer(Modifier.weight(1f))
-            IconButton(onClick = {
-                navController.navigate(ChatFlow.AddUsersToStream(viewModel.streamUuid))
-            }) {
-                Image(
-                    painter = painterResource(id = R.drawable.ic_person_add),
-                    contentDescription = null,
-                    modifier = Modifier.size(32.dp)
-                )
-            }
-        }
-        if (streamBindings.isNotEmpty()) {
-            val currentBindedOnlineUsers =
-                streamBindings.mapNotNull { binding -> users.firstOrNull { binding.userUuid == it.uuid } }
-            Column(
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-                modifier = Modifier
-                    .fillMaxSize()
-            ) {
-                currentBindedOnlineUsers.forEach { user ->
-                    UserRow(
-                        user,
-                        baseUrl,
-                        authHeaders,
-                        navController
-                    )
+    val palette = LocalWorkspaceColorsPalette.current
+    Column(Modifier.fillMaxWidth().background(palette.surface, RoundedCornerShape(16.dp)).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(stringResource(R.string.chat_profile_notifications), color = palette.textHeaders, fontSize = 15.sp,
+            fontFamily = InterFontFamily, fontWeight = FontWeight.Medium)
+        Text(stringResource(R.string.chat_profile_notifications_scope), color = palette.textAdditional50, fontSize = 12.sp,
+            fontFamily = InterFontFamily)
+        Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            StreamNotificationOption.entries.forEach { option ->
+                val selected = stream.notificationMode == option.mode
+                val shape = RoundedCornerShape(12.dp)
+                Column(
+                    Modifier.weight(1f).heightIn(min = 68.dp).clip(shape)
+                        .background(if (selected) palette.background else Color.Transparent)
+                        .selectable(selected = selected, role = Role.RadioButton) {
+                            if (!selected) scope.launch { viewModel.setStreamNotificationMode(option.mode) }
+                        }
+                        .padding(horizontal = 4.dp, vertical = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+                ) {
+                    Icon(painterResource(option.icon), null, Modifier.size(20.dp), tint = palette.iconBase)
+                    Text(stringResource(option.label), color = palette.textHeaders, fontSize = 12.sp,
+                        lineHeight = 15.sp, fontFamily = InterFontFamily, textAlign = TextAlign.Center)
                 }
             }
         }

@@ -68,6 +68,9 @@ object ChatFlow {
     @Serializable
     data class ChatTopic(val channelName: String, val channelId: String)
 
+    // Entry state preserves the destination ID used by saved stacks from earlier releases.
+    internal const val PROFILE_FROM_DIRECT_CHAT = "profileFromDirectChat"
+
     @Serializable
     data class ChatUserInfo(val userName: String, val userId: String, val avatarUrl: String, val email: String)
     @Serializable
