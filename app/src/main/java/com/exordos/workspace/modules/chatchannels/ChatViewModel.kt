@@ -83,8 +83,17 @@ class ChatViewModel(
     val userViewModel: UserViewModel,
     private val eventsRepositoryStore: EventsRepositoryStore,
     val pendingDeepLink: String?,
-    val onDeepLinkHandled: () -> Unit
+    val onDeepLinkHandled: () -> Unit,
+    catalogRepository: EventsRepository?,
 ): ViewModel() {
+    constructor(
+        client: WorkspaceAPIClient,
+        userViewModel: UserViewModel,
+        eventsRepositoryStore: EventsRepositoryStore,
+        pendingDeepLink: String?,
+        onDeepLinkHandled: () -> Unit,
+    ) : this(client, userViewModel, eventsRepositoryStore, pendingDeepLink, onDeepLinkHandled, null)
+
 //    val repo = eventsRepositoryStore.get(client.getCurrentServerId()) ?: error("Cannot get current event repository")
 
     private val currentServerId: Flow<String?> = userViewModel.selectedServerId
@@ -93,7 +102,7 @@ class ChatViewModel(
         currentServerId,
         userViewModel.servers,
     ) { id, servers ->
-        id?.let { eventsRepositoryStore.getOrCreateForId(it, servers) }
+        catalogRepository ?: id?.let { eventsRepositoryStore.getOrCreateForId(it, servers) }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     private data class ChatListData(

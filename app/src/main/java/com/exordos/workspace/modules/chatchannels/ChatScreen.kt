@@ -61,6 +61,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -93,6 +94,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import com.exordos.workspace.ChatFlow
 import com.exordos.workspace.data.uio.FolderUIO
+import com.exordos.workspace.data.uio.StreamUIO
 import com.exordos.workspace.modules.chooseserver.QueryState
 import com.exordos.workspace.modules.home.HomeScreenContent
 import com.exordos.workspace.modules.home.HomeViewModel
@@ -119,33 +121,8 @@ fun ChatScreenContent(
     chatViewModel: ChatViewModel,
     navController: NavHostController
 ) {
-    var showDetail by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val folders by chatViewModel.folders.collectAsStateWithLifecycle()
-    val repositoryFolder = chatViewModel.currentlySelectedFolder.collectAsStateWithLifecycle()
-    val folderIds = remember(folders) { folders.map { it.uuid } }
-    val changeDetail: (Boolean) -> Unit = { visible ->
-        showDetail = visible
-        if (!visible) scope.launch { chatViewModel.updateSelectedChat(null) }
-    }
-    val selectFolder by rememberUpdatedState<(Int) -> Unit> { index ->
-        folders.getOrNull(index)?.let { folder ->
-            changeDetail(false)
-            chatViewModel.updateCurrentlySelectedFolder(folder)
-        }
-    }
-    val folderPages = remember(folderIds) {
-        val selected = repositoryFolder.value?.uuid
-        FolderPageState(folderIds.size.coerceAtLeast(1), folderIds.indexOf(selected).coerceAtLeast(0), scope) {
-            selectFolder(it)
-        }
-    }
-    DisposableEffect(folderPages) { onDispose(folderPages::cancel) }
-    LaunchedEffect(folderPages) {
-        snapshotFlow { repositoryFolder.value?.uuid }.collect { uuid ->
-            folderPages.syncRepositoryPage(folderIds.indexOf(uuid).coerceAtLeast(0))
-        }
-    }
     val shouldShowCreateTopicView by chatViewModel.shouldShowCreateTopicView.collectAsStateWithLifecycle()
     val queryState by chatViewModel.queryState.collectAsState()
     val chatToAdd by chatViewModel.chatToAdd.collectAsState()
@@ -154,7 +131,6 @@ fun ChatScreenContent(
     val cameBack = backStackEntry?.savedStateHandle
         ?.getStateFlow("from_detail_back", false)
         ?.collectAsState()
-    val searchQuery by chatViewModel.searchQuery.collectAsState()
 
     val createState by chatViewModel.createQueryState.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -258,63 +234,7 @@ fun ChatScreenContent(
                 ),
             contentAlignment = Alignment.Center
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .imePadding()
-                    .background(LocalWorkspaceColorsPalette.current.background)
-            ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = 12.dp)
-                    ) {
-                        Box(
-                            contentAlignment = Alignment.CenterStart,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(40.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .padding(vertical = 4.dp)
-                                .background(
-                                    LocalWorkspaceColorsPalette.current.searchBackground,
-                                    RoundedCornerShape(8.dp)
-                                )
-                        ) {
-                            BasicTextField(
-                                value = searchQuery,
-                                onValueChange = {
-                                    showDetail = false
-                                    chatViewModel.onSearchQueryChange(it)
-                                },
-                                textStyle = TextStyle(
-                                    color = LocalWorkspaceColorsPalette.current.textAdditional30,
-                                    fontSize = 14.sp,
-                                    fontFamily = InterFontFamily,
-                                ),
-                                cursorBrush = SolidColor(LocalWorkspaceColorsPalette.current.textAdditional30),
-                                singleLine = true,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp),
-                                decorationBox = { innerTextField ->
-                                    if (searchQuery.isEmpty()) {
-                                        Text(
-                                            text = "Поиск...",
-                                            color = LocalWorkspaceColorsPalette.current.textAdditional30,
-                                        )
-                                    }
-                                    innerTextField()
-                                }
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(8.dp))
-                        if (folders.isNotEmpty()) {
-                            FolderList(folders, folderPages)
-                        }
-                        ChatWithTopics(chatViewModel, navController, showDetail, changeDetail, folders, folderIds, folderPages)
-                    }
-            }
+            MessengerCatalog(chatViewModel, navController)
             val chat = chatToAdd
             if (chat != null) {
                 Box(
@@ -370,9 +290,105 @@ fun ChatScreenContent(
 }
 
 @Composable
+internal fun MessengerCatalog(
+    chatViewModel: ChatViewModel,
+    navController: NavHostController? = null,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    onRecipientSelected: ((StreamUIO, String, String) -> Unit)? = null,
+) {
+    val selectingRecipient = onRecipientSelected != null
+    var showMessengerDetail by remember { mutableStateOf(false) }
+    val selectedStream by chatViewModel.currentlySelectedStream.collectAsStateWithLifecycle()
+    val showDetail = if (selectingRecipient) selectedStream != null else showMessengerDetail
+    var recipientFolderId by rememberSaveable { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    val folders by chatViewModel.folders.collectAsStateWithLifecycle()
+    val repositoryFolder = chatViewModel.currentlySelectedFolder.collectAsStateWithLifecycle()
+    val folderIds = remember(folders) { folders.map { it.uuid } }
+    fun selectedFolderId(): String? = (if (selectingRecipient) recipientFolderId else null)
+        ?.takeIf { it in folderIds } ?: repositoryFolder.value?.uuid
+    val changeDetail: (Boolean) -> Unit = { visible ->
+        showMessengerDetail = visible
+        if (!visible) scope.launch { chatViewModel.updateSelectedChat(null) }
+    }
+    val selectFolder by rememberUpdatedState<(Int) -> Unit> { index ->
+        folders.getOrNull(index)?.let { folder ->
+            changeDetail(false)
+            if (selectingRecipient) recipientFolderId = folder.uuid
+            else chatViewModel.updateCurrentlySelectedFolder(folder)
+        }
+    }
+    val folderPages = remember(folderIds) {
+        FolderPageState(folderIds.size.coerceAtLeast(1), folderIds.indexOf(selectedFolderId()).coerceAtLeast(0), scope) {
+            selectFolder(it)
+        }
+    }
+    DisposableEffect(folderPages) { onDispose(folderPages::cancel) }
+    LaunchedEffect(folderPages) {
+        snapshotFlow { selectedFolderId() }.collect { uuid ->
+            folderPages.syncRepositoryPage(folderIds.indexOf(uuid).coerceAtLeast(0))
+        }
+    }
+
+    val searchQuery by chatViewModel.searchQuery.collectAsStateWithLifecycle()
+    Column(
+        modifier.fillMaxSize().imePadding()
+            .background(LocalWorkspaceColorsPalette.current.background)
+            .padding(horizontal = 12.dp),
+    ) {
+        Box(
+            contentAlignment = Alignment.CenterStart,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(40.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .padding(vertical = 4.dp)
+                .background(
+                    LocalWorkspaceColorsPalette.current.searchBackground,
+                    RoundedCornerShape(8.dp)
+                )
+        ) {
+            BasicTextField(
+                value = searchQuery,
+                enabled = enabled,
+                onValueChange = {
+                    if (selectingRecipient) changeDetail(false) else showMessengerDetail = false
+                    chatViewModel.onSearchQueryChange(it)
+                },
+                textStyle = TextStyle(
+                    color = LocalWorkspaceColorsPalette.current.textAdditional30,
+                    fontSize = 14.sp,
+                    fontFamily = InterFontFamily,
+                ),
+                cursorBrush = SolidColor(LocalWorkspaceColorsPalette.current.textAdditional30),
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp),
+                decorationBox = { innerTextField ->
+                    if (searchQuery.isEmpty()) {
+                        Text(
+                            text = "Поиск...",
+                            color = LocalWorkspaceColorsPalette.current.textAdditional30,
+                        )
+                    }
+                    innerTextField()
+                }
+            )
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        if (folders.isNotEmpty()) FolderList(folders, folderPages, enabled)
+        ChatWithTopics(chatViewModel, navController, showDetail, changeDetail, folders, folderIds, folderPages,
+            enabled, onRecipientSelected)
+    }
+}
+
+@Composable
 private fun FolderList(
     folders: List<FolderUIO>,
     pages: FolderPageState,
+    enabled: Boolean,
 ) {
     val listState = rememberLazyListState(pages.page)
     LaunchedEffect(listState, pages) {
@@ -410,6 +426,7 @@ private fun FolderList(
                             .padding(start = 16.dp, 0.dp, endPadding.dp, 0.dp)
                             .selectable(
                                 selected = selected,
+                                enabled = enabled,
                                 role = Role.Tab,
                                 onClick = { pages.selectPage(index) },
                             ),

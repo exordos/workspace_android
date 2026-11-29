@@ -39,6 +39,7 @@ This map describes covered contracts; it does not establish full line coverage.
 | Sending/forwarding/deletion/selection, partial failures | `MessageDeletion*Test`, `DeleteMessage*Test`, `MessageSelection*Test`, `MessageForwardingTest`, `Forward*Test`, `EncryptedMessageForwardingTest` |
 | Uncertain-forward cancel/reopen/Back cycles, verification and explicit abandon, dialog-window focus | `ForwardMessagesUiTest` |
 | External sharing, grants, attachments, safe filenames | `ExternalMessageShareTest`, `ExternalShareGrantTest`, `AttachmentFileNameTest`, `WorkspaceFileUploadTest` |
+| Incoming Android shares, platform chooser and cross-app read grants, interrupted folder gestures and topic-panel movement, direct-chat topic selection, bottom composer placement, recipient changes, edit reset on recreation, catalog retry, cancellation and delivery read-back | `IncomingShareUiTest` |
 | Web-link origin/UUID/port/IPv6 handling, device-locale independence | `WorkspaceShareTest` |
 | Message time, unit boundaries, Russian declension, timezone/DST | `MessageTimeFormattingTest` |
 | Mention composer and emoji | `ComposerMentionTest`, `EmojiReactionTest`, optimized emoji driver |

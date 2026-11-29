@@ -34,6 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
@@ -66,6 +67,8 @@ fun ChatChannel(
     currentlySelectedFolder: FolderUIO?,
     currentlySelectedStream: StreamUIO?,
     onChatNumberToAddChange: (StreamUIO?) -> Unit,
+    enabled: Boolean = true,
+    selectingRecipient: Boolean = false,
     onClick: () -> Unit
 ) {
     val users by viewModel.users.collectAsStateWithLifecycle(emptyMap())
@@ -93,16 +96,16 @@ fun ChatChannel(
         modifier = Modifier
             .fillMaxWidth()
             .height(64.dp)
+            .testTag("messenger-stream-${item.uuid}")
             .clip(
                 RoundedCornerShape(8.dp)
             )
 //            .background(animatedBackground)
 //            .padding(start = 8.dp)
             .combinedClickable(
+                enabled = enabled,
                 onClick = onClick,
-                onLongClick = {
-                    menuExpanded = true
-                }
+                onLongClick = if (selectingRecipient) null else { { menuExpanded = true } },
             )
     ) {
         Row(

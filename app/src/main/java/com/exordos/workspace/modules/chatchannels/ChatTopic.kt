@@ -36,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -59,7 +60,9 @@ fun ChatTopic(
     viewModel: ChatViewModel,
     item: TopicUIO,
     stream: StreamUIO,
-    navController: NavHostController
+    navController: NavHostController?,
+    enabled: Boolean = true,
+    onRecipientSelected: (() -> Unit)? = null,
 ) {
     val users by viewModel.users.collectAsStateWithLifecycle(emptyMap())
     val lastMessages by viewModel.lastMessages.collectAsStateWithLifecycle(emptyMap())
@@ -72,16 +75,18 @@ fun ChatTopic(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(64.dp)
+                .testTag("messenger-topic-${item.uuid}")
                 .clip(
                     RoundedCornerShape(8.dp)
                 )
                 .combinedClickable(
-                    onClick = {
+                    enabled = enabled,
+                    onClick = onRecipientSelected ?: {
                         scope.launch {
                             viewModel.updateSelectedChat(null)
                         }
                         viewModel.currentTopicName = item.name
-                        navController.navigate(
+                        requireNotNull(navController).navigate(
                             ChatFlow.ChatDialog(
                                 stream.name,
                                 stream.uuid,
@@ -92,9 +97,7 @@ fun ChatTopic(
                             )
                         )
                     },
-                    onLongClick = {
-                        menuExpanded = true
-                    }
+                    onLongClick = if (onRecipientSelected == null) { { menuExpanded = true } } else null,
                 )
         ) {
             Box(
@@ -172,25 +175,27 @@ fun ChatTopic(
                     )
                 }
                 Spacer(modifier = Modifier.weight(1f))
-                IconButton(onClick = {
-                    scope.launch {
-                        viewModel.setNextNotificationMode(item)
-                    }
-                }) {
-                    val imageName = when (item.notificationMode) {
-                        "mute" -> R.drawable.ic_notifications_off_small
-                        "follow" -> R.drawable.ic_volume_small
-                        else -> R.drawable.ic_notifications_small
-                    }
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.CenterEnd
-                    ) {
-                        Image(
-                            painter = painterResource(id = imageName),
-                            contentDescription = null,
-                            modifier = Modifier.size(20.dp)
-                        )
+                if (onRecipientSelected == null) {
+                    IconButton(onClick = {
+                        scope.launch {
+                            viewModel.setNextNotificationMode(item)
+                        }
+                    }) {
+                        val imageName = when (item.notificationMode) {
+                            "mute" -> R.drawable.ic_notifications_off_small
+                            "follow" -> R.drawable.ic_volume_small
+                            else -> R.drawable.ic_notifications_small
+                        }
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.CenterEnd
+                        ) {
+                            Image(
+                                painter = painterResource(id = imageName),
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
                 }
             }

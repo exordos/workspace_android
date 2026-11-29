@@ -33,4 +33,14 @@
     <string name="messages_forward_limit">Select no more than %d messages to forward</string>
     <string name="forward_members_online">%1$s, %2$d online</string>
     <string name="inbox_open_failed">Could not open the unread message. Please try again.</string>
+    <string name="incoming_share_title">Share to Workspace</string>
+    <string name="incoming_share_message">Message</string>
+    <string name="incoming_share_send">Send</string>
+    <string name="incoming_share_clear_recipient">Clear recipient</string>
+    <string name="incoming_share_invalid">Workspace couldn’t read the shared content.</string>
+    <string name="incoming_share_attachment_unreadable">Workspace couldn’t read an attachment. Share it again from the source app.</string>
+    <string name="incoming_share_storage">There isn’t enough device storage to prepare the attachments.</string>
+    <string name="incoming_share_account_changed">The Workspace account changed. Share the content again to choose a recipient.</string>
+    <string name="incoming_share_attachment_limit">A message can contain up to 32 attachments.</string>
+    <string name="incoming_share_too_much_text">The shared message is too long. Shorten the text and try again.</string>
 </resources>

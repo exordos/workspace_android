@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Spacer
@@ -23,14 +22,10 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.exclude
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -52,7 +47,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalContext
@@ -61,7 +55,6 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.OffsetMapping
@@ -280,93 +273,26 @@ fun SendMessageView(
                 editorFocusRequester.requestFocus()
             },
         )
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("message-composer")
-                .background(LocalWorkspaceColorsPalette.current.surface)
-                .padding(start = 4.dp, top = 8.dp, end = 12.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                contentAlignment = Alignment.CenterStart,
-                modifier = Modifier
-                    .padding(end = 12.dp)
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(
-                        LocalWorkspaceColorsPalette.current.background,
-                        RoundedCornerShape(8.dp)
-                    )
-                    .padding(end = 8.dp)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    AttachButton(
-                        onImagePicked = { uri ->
-                            viewModel.addUri(uri, getFileName(context, uri) ?: "image", "image")
-                        },
-                        onPhotoTaken = { uri ->
-                            viewModel.addUri(uri, getFileName(context, uri) ?: "image.jpg", "image")
-                        },
-                        onFilePicked = { uri, fileName ->
-                            viewModel.addUri(uri, fileName ?: "", "file")
-                        },
-                    )
-                    BasicTextField(
-                        value = viewModel.mentions.value,
-                        onValueChange = viewModel::onMentionsChange,
-                        textStyle = TextStyle(
-                            color = LocalWorkspaceColorsPalette.current.textHeaders,
-                            fontSize = 16.sp,
-                            fontFamily = InterFontFamily,
-                        ),
-                        cursorBrush = SolidColor(LocalWorkspaceColorsPalette.current.textHeaders),
-                        maxLines = 4,
-                        modifier = Modifier
-                            .testTag("message-composer-input")
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 8.dp)
-                            .focusRequester(editorFocusRequester),
-                        visualTransformation = MentionVisualTransformation(SpanStyle(color = Color(0xFF1565C0))),
-                        decorationBox =
-                    { innerTextField -> innerTextField() }
-                    )
-                }
-            }
-            Button(
-                enabled = canSend,
-                onClick = {
-                    scope.launch {
-                        viewModel.onSendClicked(context)
-                    }
-                },
-                modifier = Modifier.testTag("message-composer-send").size(48.dp),
-                shape = RoundedCornerShape(12.dp),
-                contentPadding = PaddingValues(0.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = LocalWorkspaceColorsPalette.current.primary,
-                    contentColor = LocalWorkspaceColorsPalette.current.onPrimary
+        val editing = viewModel.editingMessage != null
+        MessageComposerRow(
+            value = viewModel.mentions.value,
+            onValueChange = viewModel::onMentionsChange,
+            onSend = { scope.launch { viewModel.onSendClicked(context) } },
+            sendDescription = if (editing) "Send edit" else "Send",
+            sendIcon = if (editing) R.drawable.ic_check else R.drawable.send,
+            canSend = canSend,
+            modifier = Modifier.testTag("message-composer"),
+            inputModifier = Modifier.testTag("message-composer-input").focusRequester(editorFocusRequester),
+            sendModifier = Modifier.testTag("message-composer-send"),
+            visualTransformation = MentionVisualTransformation(SpanStyle(color = Color(0xFF1565C0))),
+            leadingContent = {
+                AttachButton(
+                    onImagePicked = { uri -> viewModel.addUri(uri, getFileName(context, uri) ?: "image", "image") },
+                    onPhotoTaken = { uri -> viewModel.addUri(uri, getFileName(context, uri) ?: "image.jpg", "image") },
+                    onFilePicked = { uri, fileName -> viewModel.addUri(uri, fileName ?: "", "file") },
                 )
-            ) {
-                if (viewModel.editingMessage == null) {
-                    Icon(
-                        painter = painterResource(id = R.drawable.send),
-                        contentDescription = "Send",
-                        modifier = Modifier.size(24.dp)
-                    )
-                } else {
-                    Icon(
-                        painter = painterResource(id = R.drawable.ic_check),
-                        contentDescription = "Send edit",
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
-            }
-        }
+            },
+        )
     }
 }
 

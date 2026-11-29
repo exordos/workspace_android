@@ -198,6 +198,21 @@ the client rejects HTTPS-to-HTTP redirects. `modules/share/WorkspaceShare.kt` bu
 contact and channel links from the exact origin and UUID. These are web links;
 the manifest's launcher does not declare a general VIEW handler.
 
+Android shares enter through the launcher’s `SEND` and `SEND_MULTIPLE` filters.
+The receive flow waits for a verified Workspace account. Its destination picker
+uses the messenger catalog, including its folder tabs, swipe state, chat rows
+and draggable topics panel. The folder selected in the picker stays local to
+the share session. Choosing a topic in a channel or direct chat opens a bottom
+composer below the interactive catalog, using the conversation’s text field and send button.
+Edits live in the open composer. A recipient change or Activity recreation
+starts the editor with the original shared text. After process death, a new
+share starts from the Android share menu. Attachments require Android content
+URI read grants. After the user taps Send, the app stages files in bounded
+buffers and uses the existing stream-scoped upload and verification contract. The share pins its requests to
+the selected account and confirms the message by reading back the server’s UUID.
+Protected destinations use the existing encrypted message runtime. On startup,
+Workspace removes temporary attachment files left by previous share processes.
+
 The FCM service lives in `data/MyFirebaseMessagingService.kt`; notification
 intents pass `deeplink` to `MainActivity`. The bouncer's `BaseChatMessage` emits
 non-negative decimal `workspace_message_id` values; `RemoveNotificationMessage`
