@@ -150,11 +150,12 @@ class ChatViewModelFactory(private val client: WorkspaceAPIClient,
                            private val userViewModel: UserViewModel,
                            private  val eventsRepositoryStore: EventsRepositoryStore,
                            private  val pendingDeepLink: String?,
-                           private  val onDeepLinkHandled: () -> Unit) : ViewModelProvider.Factory {
+                           private  val onDeepLinkHandled: () -> Unit,
+                           private val catalogRepository: EventsRepository? = null) : ViewModelProvider.Factory {
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
         if (modelClass.isAssignableFrom(ChatViewModel::class.java)) {
             @Suppress("UNCHECKED_CAST")
-            return ChatViewModel(client, userViewModel, eventsRepositoryStore, pendingDeepLink, onDeepLinkHandled) as T
+            return ChatViewModel(client, userViewModel, eventsRepositoryStore, pendingDeepLink, onDeepLinkHandled, catalogRepository) as T
         }
         throw IllegalArgumentException("Unknown ViewModel class")
     }

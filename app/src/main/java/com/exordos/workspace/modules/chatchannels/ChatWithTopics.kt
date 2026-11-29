@@ -34,6 +34,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -41,6 +42,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import kotlinx.coroutines.launch
 import com.exordos.workspace.data.WorkspaceDateTime
+import com.exordos.workspace.data.remote.dto.parseCanonicalUuid
 import com.exordos.workspace.data.uio.FolderUIO
 import com.exordos.workspace.data.uio.LastMessageUIO
 import com.exordos.workspace.data.uio.StreamUIO
@@ -57,12 +59,14 @@ import kotlin.math.roundToInt
 @Composable
 internal fun ChatWithTopics(
     chatViewModel: ChatViewModel,
-    navController: NavHostController,
+    navController: NavHostController?,
     showDetail: Boolean,
     onShowDetailChange: (Boolean) -> Unit,
     folders: List<FolderUIO>,
     folderIds: List<String>,
     pages: FolderPageState,
+    enabled: Boolean,
+    onRecipientSelected: ((StreamUIO, String, String?) -> Unit)?,
 ) {
     val streamsQueryState by chatViewModel.streamsQueryState.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
@@ -84,7 +88,7 @@ internal fun ChatWithTopics(
             val byUuid = remember(streams) { streams.associateBy { it.uuid } }
             val keys = remember(folderIds) { folderIds.ifEmpty { listOf(null) } }
             Box(Modifier.fillMaxSize()) {
-                FolderPages(pages, keys) { index ->
+                FolderPages(pages, keys, enabled) { index ->
                     val folder = folders.getOrNull(index)
                     val folderStreams = if (folder == null || folder.systemType == "all") {
                         streams
@@ -95,9 +99,10 @@ internal fun ChatWithTopics(
                         remember(items, byUuid) { items?.mapNotNull { byUuid[it.streamUuid] } }
                             ?: return@FolderPages
                     }
-                    val visible = remember(folderStreams, searchQuery, lastMessages, unreadFirst) {
-                        val matching = if (searchQuery.isBlank()) folderStreams else {
-                            folderStreams.filter { it.name.contains(searchQuery, ignoreCase = true) }
+                    val visible = remember(folderStreams, searchQuery, lastMessages, unreadFirst, onRecipientSelected != null) {
+                        val matching = folderStreams.filter { stream ->
+                            (onRecipientSelected == null || (!stream.isArchived && parseCanonicalUuid(stream.uuid) != null)) &&
+                                (searchQuery.isBlank() || stream.name.contains(searchQuery, ignoreCase = true))
                         }
                         if (unreadFirst) matching.sortedForInbox(lastMessages) else matching.sortedByActivity(lastMessages)
                     }
@@ -112,10 +117,19 @@ internal fun ChatWithTopics(
                                     ChatChannel(
                                         stream, chatViewModel, showDetail, folder, selectedStream,
                                         onChatNumberToAddChange = chatViewModel::onChatToAddChange,
+                                        enabled = enabled, selectingRecipient = onRecipientSelected != null,
                                         onClick = {
-                                            scope.launch {
-                                                onShowDetailChange(true)
-                                                chatViewModel.updateSelectedChat(stream)
+                                            val directTopic = stream.defaultTopicUuid?.takeIf {
+                                                stream.isPrivate && !stream.directUserUuid.isNullOrBlank() &&
+                                                    parseCanonicalUuid(it) != null
+                                            }
+                                            if (onRecipientSelected != null && directTopic != null) {
+                                                onRecipientSelected(stream, directTopic, null)
+                                            } else {
+                                                scope.launch {
+                                                    onShowDetailChange(true)
+                                                    chatViewModel.updateSelectedChat(stream)
+                                                }
                                             }
                                         },
                                     )
@@ -124,7 +138,8 @@ internal fun ChatWithTopics(
                         }
                     }
                 }
-                ChatTopicsPanel(chatViewModel, navController, showDetail, onShowDetailChange, selectedStream, lastMessages)
+                ChatTopicsPanel(chatViewModel, navController, showDetail, onShowDetailChange, selectedStream, lastMessages,
+                    enabled, onRecipientSelected)
             }
         }
         else -> Unit
@@ -134,11 +149,13 @@ internal fun ChatWithTopics(
 @Composable
 private fun ChatTopicsPanel(
     chatViewModel: ChatViewModel,
-    navController: NavHostController,
+    navController: NavHostController?,
     showDetail: Boolean,
     onShowDetailChange: (Boolean) -> Unit,
     selectedStream: StreamUIO?,
     lastMessages: List<LastMessageUIO>,
+    enabled: Boolean,
+    onRecipientSelected: ((StreamUIO, String, String?) -> Unit)?,
 ) {
     val topicsQueryState by chatViewModel.topicsQueryState.collectAsStateWithLifecycle()
     val topics by chatViewModel.selectedStreamTopics.collectAsStateWithLifecycle(emptyList())
@@ -160,7 +177,9 @@ private fun ChatTopicsPanel(
                 .width(maxWidth - 60.dp)
                 .offset { IntOffset(offsetX.value.roundToInt(), 0) }
                 .background(LocalWorkspaceColorsPalette.current.background)
-                .pointerInput(Unit) {
+                .testTag("messenger-topics-panel")
+                .pointerInput(enabled, openOffsetPx, closedOffsetPx) {
+                    if (!enabled) return@pointerInput
                     detectHorizontalDragGestures(
                         onDragEnd = {
                             scope.launch {
@@ -231,13 +250,17 @@ private fun ChatTopicsPanel(
                                                 chatViewModel,
                                                 item,
                                                 selectedStream,
-                                                navController
+                                                navController,
+                                                enabled = enabled && (onRecipientSelected == null || parseCanonicalUuid(item.uuid) != null),
+                                                onRecipientSelected = onRecipientSelected?.let { select ->
+                                                    { select(selectedStream, item.uuid, item.name) }
+                                                },
                                             )
                                         }
                                     }
                                 }
                             }
-                            CompositionLocalProvider(LocalRippleConfiguration provides null) {
+                            if (onRecipientSelected == null) CompositionLocalProvider(LocalRippleConfiguration provides null) {
                                 TextButton(
                                     onClick = {
                                         chatViewModel.onCreateTopicButtonTap()

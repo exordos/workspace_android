@@ -2,8 +2,10 @@ package com.exordos.workspace.modules.share
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -20,11 +22,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -36,32 +37,23 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.exordos.workspace.ChatViewModelFactory
 import com.exordos.workspace.R
 import com.exordos.workspace.UserState
 import com.exordos.workspace.data.ConfirmedAccountContext
-import com.exordos.workspace.data.EventsRepository
 import com.exordos.workspace.data.EventsRepositoryStore
 import com.exordos.workspace.data.confirmedAccountContext
-import com.exordos.workspace.data.remote.ApiResult
 import com.exordos.workspace.data.remote.WorkspaceAPIClient
-import com.exordos.workspace.data.remote.dto.StreamsRequest
-import com.exordos.workspace.data.remote.dto.TopicsRequest
-import com.exordos.workspace.data.uio.FolderItemUIO
-import com.exordos.workspace.data.uio.StreamUIO
-import com.exordos.workspace.data.uio.TopicUIO
+import com.exordos.workspace.modules.chatchannels.ChatViewModel
+import com.exordos.workspace.modules.chatchannels.MessengerCatalog
 import com.exordos.workspace.modules.chooseserver.QueryState
 import com.exordos.workspace.modules.chatdialog.ForwardDeliveryStatus
 import com.exordos.workspace.modules.chatdialog.ForwardDestination
-import com.exordos.workspace.modules.chatdialog.ForwardPreparationFailure
-import com.exordos.workspace.modules.chatdialog.ForwardRecipientPicker
 import com.exordos.workspace.modules.chatdialog.ForwardUncertainActions
 import com.exordos.workspace.modules.chatdialog.forwardStreamTitle
-import com.exordos.workspace.modules.chatdialog.forwardableStreams
-import com.exordos.workspace.modules.chatdialog.isCanonicalForwardUuid
 import com.exordos.workspace.ui.theme.LocalWorkspaceColorsPalette
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.emitAll
-import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.launch
 
 @Composable
 internal fun IncomingShareHost(model: IncomingShareViewModel, api: WorkspaceAPIClient, store: EventsRepositoryStore) {
@@ -88,34 +80,43 @@ internal fun IncomingShareHost(model: IncomingShareViewModel, api: WorkspaceAPIC
         server?.takeIf { it.id == selectedId && !it.projectUuid.isNullOrBlank() }?.let(store::getOrCreate)
     }
     val session by model.session.collectAsStateWithLifecycle()
-    key(repo) {
+    val account = key(repo) {
         val proof = repo?.verifiedOwnerAuthentication?.collectAsStateWithLifecycle()?.value
         val currentUser = repo?.currentUser?.collectAsStateWithLifecycle()?.value
         val invalidated by ConfirmedAccountContext.invalidations.collectAsStateWithLifecycle()
-        LaunchedEffect(share, server, accessToken, proof, currentUser, invalidated) {
-            if (repo != null) {
-                confirmedAccountContext(api, repo)?.let { model.open(share, context, api, repo, it) }
-            }
+        remember(repo, server, accessToken, proof, currentUser, invalidated) {
+            repo?.let { confirmedAccountContext(api, it) }
         }
     }
+    LaunchedEffect(share, account) {
+        if (repo != null && account != null) model.open(share, context, api, repo, account)
+    }
     val active = session?.takeIf { it.share === share }
-    if (active != null) {
-        key(active) { IncomingShareDialog(active, api, model) }
+    if (active != null && account?.let(active::matches) == true) {
+        key(active) {
+            val factory = remember(active) { ChatViewModelFactory(api, user, store, null, {}, active.repo) }
+            val messenger: ChatViewModel = viewModel(viewModelStoreOwner = active, factory = factory)
+            IncomingShareDialog(active, messenger, model)
+        }
     } else if (repo != null && server?.needsToRelogin == false && !accessToken.isNullOrBlank()) {
         val state by repo.streamsQueryState.collectAsStateWithLifecycle()
         val failed = state is QueryState.Error
+        val accountChanged = active != null && account != null
         AlertDialog(
             onDismissRequest = { model.dismiss(share) },
             title = { Text(stringResource(R.string.incoming_share_title)) },
             text = {
-                if (failed) Text(stringResource(R.string.forward_load_chats_failed))
-                else CircularProgressIndicator()
+                when {
+                    accountChanged -> Text(stringResource(R.string.incoming_share_account_changed))
+                    failed -> Text(stringResource(R.string.forward_load_chats_failed))
+                    else -> CircularProgressIndicator()
+                }
             },
             dismissButton = {
                 TextButton(onClick = { model.dismiss(share) }) { Text(stringResource(R.string.message_delete_cancel)) }
             },
             confirmButton = {
-                if (failed) TextButton(onClick = repo::loadServerSettings) {
+                if (failed && !accountChanged) TextButton(onClick = repo::loadServerSettings) {
                     Text(stringResource(R.string.forward_retry_loading))
                 }
             },
@@ -124,46 +125,20 @@ internal fun IncomingShareHost(model: IncomingShareViewModel, api: WorkspaceAPIC
 }
 
 @Composable
-private fun IncomingShareDialog(session: IncomingShareSession, api: WorkspaceAPIClient, model: IncomingShareViewModel) {
+private fun IncomingShareDialog(session: IncomingShareSession, messenger: ChatViewModel, model: IncomingShareViewModel) {
     val share = session.share
-    val repo = session.repo
     val colors = LocalWorkspaceColorsPalette.current
-    val folders by repo.folders.collectAsStateWithLifecycle(emptyList())
-    val users by repo.users.collectAsStateWithLifecycle(emptyList())
-    val itemsFlow = remember(repo, folders) {
-        val ids = folders.filter { it.systemType != "all" }.map { it.uuid }
-        flow {
-            if (ids.isEmpty()) emit(emptyMap())
-            else emitAll(combine(ids.map(repo.folderItemDao::observeFolderItems)) { ids.zip(it.toList()).toMap() })
-        }
-    }
-    val folderItems by itemsFlow.collectAsStateWithLifecycle(emptyMap<String, List<FolderItemUIO>>())
+    val users by session.repo.users.collectAsStateWithLifecycle(emptyList())
     val delivery by session.delivery.state.collectAsStateWithLifecycle()
-    var streams by remember { mutableStateOf(emptyList<StreamUIO>()) }
-    var topics by remember { mutableStateOf(emptyList<TopicUIO>()) }
-    var loading by remember { mutableStateOf(true) }
-    var loadError by remember { mutableStateOf<Int?>(null) }
-    var selectedStreamUuid by rememberSaveable { mutableStateOf<String?>(null) }
-    var selectedTopicUuid by rememberSaveable { mutableStateOf<String?>(null) }
-    var folder by rememberSaveable { mutableStateOf<String?>(null) }
-    var query by rememberSaveable { mutableStateOf("") }
-    var reload by remember { mutableIntStateOf(0) }
-    val stream = streams.firstOrNull { it.uuid == selectedStreamUuid }
-    val directDefault = stream?.directShareTopic()
-    val topic = topics.firstOrNull { it.uuid == selectedTopicUuid && it.streamUuid == stream?.uuid }
-    val topicUuid = selectedTopicUuid?.takeIf { it == directDefault || it == topic?.uuid }
+    val recipient = session.recipient
+    val scope = rememberCoroutineScope()
     val close = { model.dismiss(share) }
     val back: () -> Unit = {
         if (delivery.canEdit) {
             when {
-                selectedTopicUuid != null -> {
-                    selectedTopicUuid = null
-                    if (directDefault != null) selectedStreamUuid = null
-                }
-                selectedStreamUuid != null -> {
-                    selectedStreamUuid = null
-                    query = ""
-                }
+                session.recipient != null -> session.recipient = null
+                messenger.currentlySelectedStream.value != null ->
+                    scope.launch { messenger.updateSelectedChat(null) }
                 else -> close()
             }
         }
@@ -172,42 +147,6 @@ private fun IncomingShareDialog(session: IncomingShareSession, api: WorkspaceAPI
     LaunchedEffect(delivery.status) {
         if (delivery.status == ForwardDeliveryStatus.COMPLETED) close()
     }
-    LaunchedEffect(selectedStreamUuid, reload) {
-        loading = true
-        loadError = null
-        try {
-            val uuid = selectedStreamUuid
-            if (streams.isEmpty()) {
-                when (val response = session.request(StreamsRequest())) {
-                    is ApiResult.Success -> streams = forwardableStreams(response.value)
-                    is ApiResult.Error -> {
-                        loadError = R.string.forward_load_chats_failed
-                        return@LaunchedEffect
-                    }
-                }
-            }
-            if (uuid != null) {
-                val selected = streams.firstOrNull { it.uuid == uuid }
-                if (selected == null) {
-                    selectedStreamUuid = null
-                    selectedTopicUuid = null
-                    loadError = R.string.forward_destination_unavailable
-                } else if (selected.directShareTopic() == null) {
-                    when (val response = session.request(TopicsRequest(listOf(uuid)))) {
-                        is ApiResult.Success -> topics = response.value
-                            .filter { it.streamUuid == uuid && isCanonicalForwardUuid(it.uuid) }
-                            .distinctBy(TopicUIO::uuid)
-                            .sortedWith(compareByDescending<TopicUIO> { it.isDefault }.thenBy { it.name.lowercase() })
-                        is ApiResult.Error -> loadError = R.string.forward_load_topics_failed
-                    }
-                }
-            }
-        } catch (failure: ForwardPreparationFailure) {
-            loadError = failure.resourceId
-        } finally {
-            loading = false
-        }
-    }
     val fileNames by produceState(emptyList(), session) {
         value = share.uris.map { session.fileName(it) }
     }
@@ -215,27 +154,23 @@ private fun IncomingShareDialog(session: IncomingShareSession, api: WorkspaceAPI
     Dialog(onDismissRequest = back, properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false)) {
         BackHandler(onBack = back)
         Column(Modifier.fillMaxSize().background(colors.background).safeDrawingPadding().testTag("incoming-share")) {
-            ForwardRecipientPicker(
-                streams = streams, folders = folders, folderItems = folderItems, users = users,
-                selectedStream = stream, topics = topics, query = query, selectedFolder = folder,
-                loading = loading, enabled = delivery.canEdit,
-                error = (loadError ?: delivery.error?.takeIf { topicUuid == null || !delivery.canEdit })
-                    ?.let { stringResource(it) },
-                baseUrl = session.baseUrl, client = api,
-                onCancel = {
-                    if (delivery.canEdit) close()
-                },
-                onBack = back, onSearch = { query = it.take(200) }, onFolder = { folder = it },
-                onStream = { selected ->
-                    if (selectedStreamUuid != selected.uuid) topics = emptyList()
-                    selectedStreamUuid = selected.uuid
-                    selectedTopicUuid = selected.directShareTopic()
-                    query = ""
-                },
-                onTopic = { selectedTopicUuid = it.uuid },
-                onRetry = { reload++ },
+            Row(
+                Modifier.fillMaxWidth().padding(end = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                TextButton(onClick = close, enabled = delivery.canEdit) {
+                    Text(stringResource(R.string.message_delete_cancel))
+                }
+                Text(stringResource(R.string.incoming_share_title), color = colors.textHeaders)
+            }
+            MessengerCatalog(
+                messenger,
                 modifier = Modifier.weight(1f),
-                title = stringResource(R.string.incoming_share_title),
+                enabled = delivery.canEdit && recipient == null,
+                onRecipientSelected = { stream, topicUuid, topicName ->
+                    if (delivery.canEdit) session.recipient = IncomingShareRecipient(stream, topicUuid, topicName)
+                },
             )
             when (delivery.status) {
                 ForwardDeliveryStatus.SENDING, ForwardDeliveryStatus.VERIFYING ->
@@ -248,23 +183,23 @@ private fun IncomingShareDialog(session: IncomingShareSession, api: WorkspaceAPI
                 )
                 else -> Unit
             }
-
-            if (stream != null && topicUuid != null && delivery.canEdit) {
-                val destination = forwardStreamTitle(stream, users)
+            if (recipient != null && delivery.canEdit) {
+                val stream = recipient.stream
+                val chatTitle = forwardStreamTitle(stream, users)
+                val topicName = recipient.topicName
                 ShareConfirmation(
-                    session = session, destination = if (topic == null) destination else "$destination · ${topic.name}",
+                    session = session,
+                    destination = if (topicName == null) chatTitle else "$chatTitle · $topicName",
                     fileNames = fileNames,
                     error = delivery.error?.let { stringResource(it) },
-                    onCancel = back,
-                    onSend = { model.send(session, ForwardDestination(stream.uuid, topicUuid), stream.encryption) },
+                    onCancel = { session.recipient = null },
+                    onSend = { model.send(session, ForwardDestination(stream.uuid, recipient.topicUuid), stream.encryption) },
                 )
+            } else if (delivery.error != null) {
+                Text(stringResource(requireNotNull(delivery.error)), Modifier.padding(12.dp), color = colors.indicatorRed)
             }
         }
     }
-}
-
-private fun StreamUIO.directShareTopic(): String? = defaultTopicUuid?.takeIf {
-    isPrivate && !directUserUuid.isNullOrBlank() && isCanonicalForwardUuid(it)
 }
 
 @Composable

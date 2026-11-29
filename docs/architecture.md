@@ -199,8 +199,10 @@ contact and channel links from the exact origin and UUID. These are web links;
 the manifest's launcher does not declare a general VIEW handler.
 
 Android shares enter through the launcher’s `SEND` and `SEND_MULTIPLE` filters.
-The receive flow waits for a verified Workspace account and displays the
-destination picker and confirmation. It retains the draft across activity
+The receive flow waits for a verified Workspace account. Its destination picker
+uses the messenger catalog, including its folder tabs, swipe state, chat rows
+and draggable topics panel. The folder selected in the picker stays local to
+the share session. Selecting a destination opens the confirmation. It retains the draft across activity
 recreation in its ViewModel. Attachments require Android content URI read
 grants. After confirmation, they stage in bounded buffers and use the existing
 stream-scoped upload and verification contract. The share pins its requests to

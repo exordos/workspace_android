@@ -7,16 +7,22 @@ import android.content.Intent
 import android.net.Uri
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDisplayed
+import androidx.compose.ui.test.isSelected
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.swipeRight
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -25,6 +31,8 @@ import com.exordos.workspace.R
 import com.exordos.workspace.WorkspaceApplication
 import com.exordos.workspace.data.ServerConfig
 import com.exordos.workspace.data.TokenPair
+import com.exordos.workspace.data.remote.dto.FolderItem
+import com.exordos.workspace.data.remote.dto.FolderResponseData
 import com.exordos.workspace.data.remote.dto.MessageCreateData
 import com.exordos.workspace.data.remote.dto.MessageResponse
 import com.exordos.workspace.data.remote.dto.ServerSettingsResponseData
@@ -121,8 +129,8 @@ class IncomingShareUiTest {
             }
 
             share("First, cancel")
-            waitFor("forward-stream-$DIRECT")
-            compose.onNodeWithTag("forward-stream-$DIRECT").performClick()
+            waitFor("messenger-stream-$DIRECT")
+            displayed("messenger-stream-$DIRECT").performClick()
             compose.onNodeWithText("First, cancel").assertIsDisplayed()
             val cancel = hasText(context.getString(R.string.message_delete_cancel))
             val confirmation = hasAnyAncestor(hasAnyDescendant(hasTestTag("incoming-share-send")))
@@ -130,8 +138,8 @@ class IncomingShareUiTest {
             compose.waitUntil(10_000) { compose.onAllNodesWithTag("incoming-share-send").fetchSemanticsNodes().isEmpty() }
             assertTrue(messages.isEmpty())
             share("Second, send")
-            waitFor("forward-stream-$DIRECT")
-            compose.onNodeWithTag("forward-stream-$DIRECT").performClick()
+            waitFor("messenger-stream-$DIRECT")
+            displayed("messenger-stream-$DIRECT").performClick()
             compose.onNodeWithText("Second, send").assertIsDisplayed()
             compose.onNodeWithTag("incoming-share-send").performClick()
             compose.waitUntil(15_000) { readBack.contains(RETURNED) }
@@ -166,6 +174,119 @@ class IncomingShareUiTest {
     }
 
     @Test
+    fun shareUsesMessengerTabsAndInterruptedFolderSwipesWithoutChangingTheMessengerFolder() {
+        val intent = Intent(context, MainActivity::class.java).apply {
+            action = Intent.ACTION_SEND
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, "Folder navigation fixture")
+        }
+        ActivityScenario.launch<MainActivity>(intent).use {
+            waitFor("messenger-stream-$CHANNEL")
+            val pages = compose.onNodeWithTag("folder_pages")
+            val all = compose.onNode(hasText("CASSI All chats") and isSelected())
+            val personal = compose.onNode(hasText("CASSI Personal") and isSelected())
+            val indicator = compose.onNodeWithTag("folder_tab_indicator", useUnmergedTree = true)
+            fun indicatorLeft() = indicator.fetchSemanticsNode().positionInRoot.x
+
+            all.assertIsDisplayed()
+            compose.onNodeWithText("CASSI Personal").performClick()
+            personal.assertIsDisplayed()
+            displayed("messenger-stream-$DIRECT").assertIsDisplayed()
+            compose.onNodeWithText("CASSI All chats").performClick()
+            val initial = indicatorLeft()
+
+            fun beginForwardDrag() = pages.performTouchInput {
+                down(center.copy(x = width * 0.86f))
+                moveTo(center.copy(x = width * 0.44f), delayMillis = 180)
+            }
+
+            beginForwardDrag()
+            try {
+                try {
+                    assertTrue("The folder marker should track a finger before release", indicatorLeft() > initial + 5f)
+                } finally {
+                    compose.mainClock.autoAdvance = false
+                    pages.performTouchInput { up() }
+                }
+                compose.mainClock.advanceTimeBy(48)
+                val firstSettle = indicatorLeft()
+                pages.performTouchInput {
+                    down(center.copy(x = width * 0.84f))
+                    moveTo(center.copy(x = width * 0.56f), delayMillis = 80)
+                }
+                try {
+                    assertTrue("A second swipe should move the settling page", indicatorLeft() > firstSettle + 5f)
+                } finally {
+                    pages.performTouchInput { up() }
+                }
+                compose.mainClock.advanceTimeBy(450)
+                personal.assertIsDisplayed()
+
+                pages.performTouchInput { swipeRight() }
+                compose.mainClock.advanceTimeBy(450)
+                all.assertIsDisplayed()
+                beginForwardDrag()
+                pages.performTouchInput { up() }
+                compose.mainClock.advanceTimeBy(48)
+                val secondSettle = indicatorLeft()
+                pages.performTouchInput {
+                    down(center.copy(x = width * 0.13f))
+                    moveTo(center.copy(x = width * 0.49f), delayMillis = 130)
+                }
+                try {
+                    assertTrue("A reverse swipe should move the settling page back", indicatorLeft() < secondSettle - 5f)
+                } finally {
+                    pages.performTouchInput { up() }
+                }
+                compose.mainClock.advanceTimeBy(450)
+                all.assertIsDisplayed()
+                pages.performTouchInput { swipeLeft() }
+                compose.mainClock.advanceTimeBy(450)
+                personal.assertIsDisplayed()
+            } finally {
+                compose.mainClock.autoAdvance = true
+            }
+            assertEquals(ALL_FOLDER, app.eventsRepositoryStore.get(accountId)?.currentlySelectedFolder?.value?.uuid)
+            assertTrue(messages.isEmpty())
+        }
+    }
+
+    @Test
+    fun topicPanelFollowsTheFingerAndTheSameTopicCanBeChosenAfterReopening() {
+        val intent = Intent(context, MainActivity::class.java).apply {
+            action = Intent.ACTION_SEND
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, "Topic navigation fixture")
+        }
+        ActivityScenario.launch<MainActivity>(intent).use {
+            waitFor("messenger-stream-$CHANNEL")
+            displayed("messenger-stream-$CHANNEL").performClick()
+            val topic = compose.onNodeWithTag("messenger-topic-$TOPIC")
+            waitFor("messenger-topic-$TOPIC")
+            val panel = compose.onNodeWithTag("messenger-topics-panel")
+            val initial = panel.fetchSemanticsNode().positionInRoot.x
+            panel.performTouchInput {
+                down(center.copy(x = width * 0.12f))
+                moveTo(center.copy(x = width * 0.45f), delayMillis = 180)
+            }
+            try {
+                val dragged = panel.fetchSemanticsNode().positionInRoot.x
+                assertTrue("The panel should move before the finger is lifted", dragged > initial + 10f)
+                panel.performTouchInput { moveBy(center.copy(x = width * 0.35f, y = 0f), delayMillis = 160) }
+                assertTrue("The panel should continue following the finger", panel.fetchSemanticsNode().positionInRoot.x > dragged + 10f)
+            } finally {
+                panel.performTouchInput { up() }
+            }
+            topic.assertIsNotDisplayed()
+            displayed("messenger-stream-$CHANNEL").performClick()
+            waitFor("messenger-topic-$TOPIC")
+            topic.performClick()
+            compose.onNodeWithText("Topic navigation fixture").assertIsDisplayed()
+            assertTrue(messages.isEmpty())
+        }
+    }
+
+    @Test
     fun unsupportedUriAndClipDataFallbackAreValidatedBeforeSending() {
         val unsafe = IncomingShare.from(Intent(Intent.ACTION_SEND).apply {
             type = "application/pdf"
@@ -189,15 +310,22 @@ class IncomingShareUiTest {
     }
 
     private fun chooseChannelTopic() {
-        waitFor("forward-stream-$CHANNEL")
-        compose.onNodeWithTag("forward-stream-$CHANNEL").performClick()
-        waitFor("forward-topic-$TOPIC")
-        compose.onNodeWithTag("forward-topic-$TOPIC").performClick()
+        waitFor("messenger-stream-$CHANNEL")
+        displayed("messenger-stream-$CHANNEL").performClick()
+        waitFor("messenger-topic-$TOPIC")
+        compose.onNodeWithTag("messenger-topic-$TOPIC").performClick()
         waitFor("incoming-share-send")
     }
 
+    private fun displayed(tag: String) = compose.onAllNodesWithTag(tag).let { nodes ->
+        val index = nodes.fetchSemanticsNodes().indices.first { nodes[it].isDisplayed() }
+        nodes[index]
+    }
+
     private fun waitFor(tag: String) = compose.waitUntil(20_000) {
-        compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()
+        compose.onAllNodesWithTag(tag).let { nodes ->
+            nodes.fetchSemanticsNodes().indices.any { nodes[it].isDisplayed() }
+        }
     }
 
     private fun clickChooserTarget(label: String): Boolean {
@@ -221,6 +349,11 @@ class IncomingShareUiTest {
                 email_auth_enabled = false, realmName = "Share fixture", realmUrl = fixture.url, realmIcon = "", meetUrl = "",
             ))
             "me/" -> Json.encodeToString(UserResponseData(username = "cassi-share", uuid = USER, status = "active", avatar = ""))
+            "folders/" -> Json.encodeToString(listOf(
+                FolderResponseData(ALL_FOLDER, "CASSI All chats", 0, "all", NOW),
+                FolderResponseData(PERSONAL_FOLDER, "CASSI Personal", 0, "", "2026-11-29T12:00:01Z",
+                    listOf(FolderItem("00000000-0000-0000-0000-000000000013", PERSONAL_FOLDER, DIRECT, "private", 0))),
+            ))
             "streams/" -> Json.encodeToString(listOf(
                 Stream(CHANNEL, 0, 0, 0, NOW, "CASSI sample channel", false, 0, notificationMode = "all_messages"),
                 Stream(DIRECT, 0, 0, 0, NOW, "CASSI sample direct chat", true, 0,
@@ -272,5 +405,7 @@ class IncomingShareUiTest {
         const val RETURNED = "00000000-0000-0000-0000-000000000008"
         const val PICTURE = "00000000-0000-0000-0000-000000000009"
         const val DOCUMENT = "00000000-0000-0000-0000-000000000010"
+        const val ALL_FOLDER = "00000000-0000-0000-0000-000000000011"
+        const val PERSONAL_FOLDER = "00000000-0000-0000-0000-000000000012"
     }
 }

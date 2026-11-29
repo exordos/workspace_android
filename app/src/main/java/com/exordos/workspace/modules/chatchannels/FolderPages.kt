@@ -159,6 +159,7 @@ internal class FolderPageState(
 internal fun FolderPages(
     state: FolderPageState,
     pageKeys: List<String?>,
+    enabled: Boolean = true,
     pageContent: @Composable (Int) -> Unit,
 ) {
     var width by remember { mutableIntStateOf(0) }
@@ -186,7 +187,7 @@ internal fun FolderPages(
             .draggable(
                 dragState,
                 Orientation.Horizontal,
-                enabled = pageKeys.firstOrNull() != null,
+                enabled = enabled && pageKeys.firstOrNull() != null,
                 startDragImmediately = state.isSettling,
                 onDragStarted = { state.startDragging() },
                 onDragStopped = { pixelsPerSecond ->

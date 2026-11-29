@@ -5,8 +5,13 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Process
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.core.content.IntentCompat
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.viewModelScope
 import com.exordos.workspace.R
 import com.exordos.workspace.data.ConfirmedAccountContext
@@ -22,6 +27,7 @@ import com.exordos.workspace.data.remote.dto.ForwardMessageRequest
 import com.exordos.workspace.data.remote.dto.MessagesByIdsRequest
 import com.exordos.workspace.data.remote.dto.SendMessageResponse
 import com.exordos.workspace.data.remote.dto.StreamsRequest
+import com.exordos.workspace.data.uio.StreamUIO
 import com.exordos.workspace.modules.chatdialog.DestinationFileCopies
 import com.exordos.workspace.modules.chatdialog.ForwardDeliveryStatus
 import com.exordos.workspace.modules.chatdialog.ForwardDestination
@@ -163,13 +169,21 @@ internal class IncomingShareViewModel : ViewModel() {
         val previous = mutableSession.value
         mutableSession.value = null
         mutableShare.value = share
-        if (previous != null) viewModelScope.launch(Dispatchers.IO) { previous.deleteStagedFiles() }
+        if (previous != null) {
+            previous.viewModelStore.clear()
+            viewModelScope.launch(Dispatchers.IO) { previous.deleteStagedFiles() }
+        }
     }
 
     override fun onCleared() {
-        mutableSession.value?.deleteStagedFiles()
+        mutableSession.value?.let {
+            it.viewModelStore.clear()
+            it.deleteStagedFiles()
+        }
     }
 }
+
+internal data class IncomingShareRecipient(val stream: StreamUIO, val topicUuid: String, val topicName: String?)
 
 internal class IncomingShareSession(
     val share: IncomingShare,
@@ -177,10 +191,11 @@ internal class IncomingShareSession(
     private val api: WorkspaceAPIClient,
     val repo: EventsRepository,
     private val owner: ConfirmedAccountContext,
-) {
+) : ViewModelStoreOwner {
+    override val viewModelStore = ViewModelStore()
+    var recipient by mutableStateOf<IncomingShareRecipient?>(null)
     private val files = mutableListOf<File>()
     val organization get() = owner.serverConfig().name
-    val baseUrl get() = owner.baseUrl
     var text = share.text
     var encrypted = false
 
@@ -234,6 +249,8 @@ internal class IncomingShareSession(
             requireAccount(uncertain)
         }
     }
+
+    fun matches(account: ConfirmedAccountContext): Boolean = owner.sameOwner(account)
 
     private fun requireAccount(uncertain: Boolean): ConfirmedAccountContext {
         val current = confirmedAccountContext(api, repo)
