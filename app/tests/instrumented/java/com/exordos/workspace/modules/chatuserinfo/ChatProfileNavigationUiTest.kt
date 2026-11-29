@@ -1,5 +1,6 @@
 package com.exordos.workspace.modules.chatuserinfo
 
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
 import androidx.compose.runtime.CompositionLocalProvider
@@ -30,6 +31,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.exordos.workspace.ChatFlow
 import com.exordos.workspace.HomeNavigation
 import com.exordos.workspace.LocalBottomBarVisible
+import com.exordos.workspace.R
 import com.exordos.workspace.UserState
 import com.exordos.workspace.conversationDestinations
 import com.exordos.workspace.data.uio.DraftUIO
@@ -42,6 +44,7 @@ import com.exordos.workspace.fixtures.LoopbackWorkspaceServer
 import com.exordos.workspace.fixtures.WorkspaceTestAccount
 import com.exordos.workspace.ui.theme.WokspaceTheme
 import java.io.File
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancelAndJoin
@@ -74,14 +77,31 @@ class ChatProfileNavigationUiTest {
     )
 
     @Test
+    fun profileResourcesFollowTheRequestedLocale() {
+        val english = context.createConfigurationContext(Configuration(context.resources.configuration).apply {
+            setLocale(Locale.US)
+        })
+        val russian = context.createConfigurationContext(Configuration(context.resources.configuration).apply {
+            setLocale(Locale.forLanguageTag("ru-RU"))
+        })
+
+        assertEquals("User profile", english.getString(R.string.chat_profile_contact))
+        assertEquals("Channel profile", english.getString(R.string.chat_profile_channel))
+        assertEquals("3 members, 2 online", english.getString(R.string.chat_profile_with_online, "3 members", 2))
+        assertEquals("Профиль пользователя", russian.getString(R.string.chat_profile_contact))
+        assertEquals("Профиль канала", russian.getString(R.string.chat_profile_channel))
+        assertEquals("3 участника, 2 онлайн", russian.getString(R.string.chat_profile_with_online, "3 участника", 2))
+    }
+
+    @Test
     fun directConversationTitleOpensContactAndWriteReturnsToExistingChat() = runBlocking {
         withConversation(direct = true) {
             openDirectProfile()
-            compose.onNodeWithText("Профиль пользователя").assertIsDisplayed()
+            compose.onNodeWithText(context.getString(R.string.chat_profile_contact)).assertIsDisplayed()
             compose.onNodeWithText("alina.sokolova").assertIsDisplayed()
             compose.onNodeWithText("alina@example.com").assertIsDisplayed()
             capture("user-profile")
-            compose.onNodeWithText("Написать").performClick()
+            compose.onNodeWithText(context.getString(R.string.chat_profile_write)).performClick()
             compose.onNodeWithTag("conversation-profile-action").assertIsDisplayed()
             assertEquals(0, directCreates.get())
         }
@@ -92,12 +112,12 @@ class ChatProfileNavigationUiTest {
         withConversation(direct = true, streamInitiallyAvailable = false) { publishStream ->
             val header = compose.onNodeWithTag("conversation-profile-action")
             header.assertIsDisplayed().performTouchInput { click() }
-            compose.onNodeWithText("Профиль канала").assertDoesNotExist()
+            compose.onNodeWithText(context.getString(R.string.chat_profile_channel)).assertDoesNotExist()
             header.assertIsDisplayed().assertIsNotEnabled()
 
             publishStream()
             openDirectProfile()
-            compose.onNodeWithText("Профиль пользователя").assertIsDisplayed()
+            compose.onNodeWithText(context.getString(R.string.chat_profile_contact)).assertIsDisplayed()
             compose.onNodeWithText("alina.sokolova").assertIsDisplayed()
         }
     }
@@ -177,19 +197,19 @@ class ChatProfileNavigationUiTest {
                 compose.onAllNodesWithTag("conversation-subtitle", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
             }
             compose.onNodeWithTag("conversation-profile-action").performClick()
-            compose.onNodeWithText("Профиль канала").assertIsDisplayed()
+            compose.onNodeWithText(context.getString(R.string.chat_profile_channel)).assertIsDisplayed()
             compose.onNodeWithText("Дизайн продукта").assertIsDisplayed()
             compose.onNodeWithText("Обсуждаем интерфейсы, прототипы и результаты исследований.").assertIsDisplayed()
-            compose.onNodeWithText("Все сообщения").assertIsSelected()
-            compose.onNodeWithText("Поделиться каналом").assertIsEnabled()
+            compose.onNodeWithText(context.getString(R.string.chat_profile_notifications_all)).assertIsSelected()
+            compose.onNodeWithText(context.getString(R.string.chat_profile_share_channel)).assertIsEnabled()
             capture("channel-info")
-            compose.onNodeWithText("Участники").performClick()
-            compose.onNodeWithText("Участники").assertIsSelected()
+            compose.onNodeWithText(context.getString(R.string.chat_profile_members)).performClick()
+            compose.onNodeWithText(context.getString(R.string.chat_profile_members)).assertIsSelected()
             compose.onNodeWithText("Алина Соколова").assertIsDisplayed()
             compose.onNodeWithText("Илья Морозов").assertIsDisplayed()
             capture("channel-members")
             compose.onNodeWithText("Алина Соколова").performClick()
-            compose.onNodeWithText("Профиль пользователя").assertIsDisplayed()
+            compose.onNodeWithText(context.getString(R.string.chat_profile_contact)).assertIsDisplayed()
             compose.onNodeWithText("alina.sokolova").assertIsDisplayed()
         }
     }
@@ -203,7 +223,7 @@ class ChatProfileNavigationUiTest {
             compose.onNodeWithText("Черновики").performClick()
             compose.onNodeWithText("Демонстрационный черновик").performClick()
             compose.onNodeWithTag("conversation-profile-action").performClick()
-            compose.onNodeWithText("Профиль канала").assertIsDisplayed()
+            compose.onNodeWithText(context.getString(R.string.chat_profile_channel)).assertIsDisplayed()
         }
     }
 
