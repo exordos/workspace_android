@@ -1,6 +1,7 @@
 package com.exordos.workspace.modules.chatdialog
 
 import com.exordos.workspace.data.WorkspaceDateTime
+import com.exordos.workspace.data.remote.dto.parseCanonicalUuid
 import com.exordos.workspace.data.uio.MessageUIO
 import com.exordos.workspace.modules.encryptedchat.EncryptedChatSessionState
 import java.time.Instant
@@ -21,6 +22,7 @@ internal data class ChatHistoryPresentation(
     val ownGenerationRequests: Set<OwnGenerationRequestKey>,
     val viewerUuid: String?,
     val deviceId: String?,
+    val keyRequestsByUuid: Map<String, MessageUIO>,
 ) {
     fun requestKey(streamUuid: String, generationUuid: String?): OwnGenerationRequestKey? =
         if (generationUuid.isNullOrBlank() || viewerUuid.isNullOrBlank() || deviceId.isNullOrBlank()) null
@@ -42,11 +44,17 @@ internal fun deriveChatHistoryPresentation(
         ?.map { it.first }
     val latest = mutableMapOf<OwnGenerationRequestKey, Pair<Instant, String>>()
     val ownRequests = mutableSetOf<OwnGenerationRequestKey>()
+    val keyRequestsByUuid = mutableMapOf<String, MessageUIO>()
     val deviceId = encryption.deviceId
-    if (encrypted && !viewerUuid.isNullOrBlank() && !deviceId.isNullOrBlank()) {
+    if (encrypted) {
         (messagePool.asSequence() + topicHistories.values.asSequence().flatten() + visibleMessages.orEmpty().asSequence())
-            .filter { it.payload.kind == "key_request" && it.authorUuid == viewerUuid && it.payload.deviceId == deviceId }
+            .filter { it.payload.kind == "key_request" }
             .forEach { message ->
+                if (message.streamUuid == streamUuid) {
+                    keyRequestsByUuid[message.uuid.lowercase()] = message
+                }
+                if (viewerUuid.isNullOrBlank() || deviceId.isNullOrBlank() ||
+                    message.authorUuid != viewerUuid || message.payload.deviceId != deviceId) return@forEach
                 val generation = message.payload.keyUuid?.takeIf { it.isNotBlank() } ?: return@forEach
                 val key = OwnGenerationRequestKey(message.streamUuid, generation, viewerUuid, deviceId)
                 ownRequests += key
@@ -58,7 +66,8 @@ internal fun deriveChatHistoryPresentation(
             }
         encryption.requests.forEach { request ->
             val message = request.message
-            if (message.authorId == viewerUuid && message.payload.deviceId == deviceId) {
+            if (!viewerUuid.isNullOrBlank() && !deviceId.isNullOrBlank() &&
+                message.authorId == viewerUuid && message.payload.deviceId == deviceId) {
                 ownRequests += OwnGenerationRequestKey(message.streamId, message.payload.keyUuid, viewerUuid, deviceId)
             }
         }
@@ -81,8 +90,18 @@ internal fun deriveChatHistoryPresentation(
         ownGenerationRequests = ownRequests,
         viewerUuid = viewerUuid,
         deviceId = deviceId,
+        keyRequestsByUuid = keyRequestsByUuid,
     )
 }
+
+internal fun MessageUIO.matchesKeyResponse(response: MessageUIO, projectId: String?): Boolean =
+    projectId != null && (this.projectId ?: projectId) == projectId &&
+        (response.projectId ?: projectId) == projectId && streamUuid == response.streamUuid &&
+        payload.kind == "key_request" && authorUuid.isNotBlank() &&
+        response.payload.kind in setOf("key_grant", "key_reject") &&
+        response.payload.requestMessageUuid?.let(::parseCanonicalUuid) == uuid.lowercase() &&
+        !payload.keyUuid.isNullOrBlank() && payload.keyUuid == response.payload.keyUuid &&
+        !payload.deviceId.isNullOrBlank() && payload.deviceId == response.payload.recipientDeviceId
 
 /** Keep the selected unread anchor stable while read events and decryption update the rows. */
 internal fun initialChatMessageIndex(

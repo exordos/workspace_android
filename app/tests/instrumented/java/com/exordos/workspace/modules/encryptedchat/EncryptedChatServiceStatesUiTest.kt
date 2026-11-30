@@ -77,17 +77,20 @@ class EncryptedChatServiceStatesUiTest {
         }
         compose.onNodeWithText(resource(R.string.encrypted_chat_requested)).assertIsDisplayed()
         assertEquals(0, compose.encryptedInlineLinkCount(STATUS_TAG))
-        compose.onNodeWithTag(SERVICE_TAG).assertDoesNotExist()
+        compose.onNodeWithText(resource(R.string.encrypted_chat_request_own_device, "Android")).assertIsDisplayed()
+        assertEquals(0, compose.encryptedInlineLinkCount(SERVICE_TAG))
         compose.runOnIdle { ownDevice = false }
         compose.onNodeWithTag(SERVICE_TAG).assertIsDisplayed()
         assertEquals(2, compose.encryptedInlineLinkCount(SERVICE_TAG))
         compose.clickEncryptedInlineLink(SERVICE_TAG, resource(R.string.encrypted_chat_confirm_request))
         compose.runOnIdle { assertEquals(1, grants); assertEquals(0, rejects) }
-        compose.onNodeWithTag(SERVICE_TAG).assertDoesNotExist()
+        compose.onNodeWithText(resource(R.string.encrypted_chat_key_sent)).assertIsDisplayed()
+        assertEquals(0, compose.encryptedInlineLinkCount(SERVICE_TAG))
         compose.runOnIdle { outcome = EncryptedChatRequestOutcome.PENDING }
         compose.clickEncryptedInlineLink(SERVICE_TAG, resource(R.string.encrypted_chat_reject_inline))
         compose.runOnIdle { assertEquals(1, grants); assertEquals(1, rejects) }
-        compose.onNodeWithTag(SERVICE_TAG).assertDoesNotExist()
+        compose.onNodeWithText(resource(R.string.encrypted_chat_request_rejected_status)).assertIsDisplayed()
+        assertEquals(0, compose.encryptedInlineLinkCount(SERVICE_TAG))
     }
 
     @Test fun missingGenerationKeyDisablesOnlyGrantAndBusyStateDisablesBothLinks() {
@@ -113,11 +116,12 @@ class EncryptedChatServiceStatesUiTest {
         compose.runOnIdle { assertEquals(1, rejects) }
     }
 
-    @Test fun ordinaryMemberSeesRequestNoticeWithoutManagementLinks() {
+    @Test fun ordinaryMemberSeesRequestNoticeBeforeAndAfterTheResponseWithoutManagementLinks() {
+        var outcome by mutableStateOf(EncryptedChatRequestOutcome.PENDING)
         compose.setContent {
             WokspaceTheme(darkTheme = true, dynamicColor = false) {
                 Column(Modifier.padding(16.dp)) {
-                    EncryptedChatServiceMessage(request(), "Анна", EncryptedChatRequestOutcome.PENDING,
+                    EncryptedChatServiceMessage(request(), "Анна", outcome,
                         false, false, { error("Member cannot grant") }, { error("Member cannot reject") })
                 }
             }
@@ -126,6 +130,12 @@ class EncryptedChatServiceStatesUiTest {
         assertEquals(0, compose.encryptedInlineLinkCount(SERVICE_TAG))
         compose.onNodeWithText(resource(R.string.encrypted_chat_confirm_request), substring = true).assertDoesNotExist()
         compose.onNodeWithText(resource(R.string.encrypted_chat_reject_inline), substring = true).assertDoesNotExist()
+        compose.runOnIdle { outcome = EncryptedChatRequestOutcome.GRANTED }
+        compose.onNodeWithTag(SERVICE_TAG).assertIsDisplayed()
+        assertEquals(0, compose.encryptedInlineLinkCount(SERVICE_TAG))
+        compose.runOnIdle { outcome = EncryptedChatRequestOutcome.REJECTED }
+        compose.onNodeWithTag(SERVICE_TAG).assertIsDisplayed()
+        assertEquals(0, compose.encryptedInlineLinkCount(SERVICE_TAG))
     }
 
     @Test fun ownRejectedRequestRetriesItsHistoricalGenerationAndThenWaitsWithoutAnotherLink() {
@@ -158,7 +168,7 @@ class EncryptedChatServiceStatesUiTest {
         compose.onAllNodesWithText(resource(R.string.encrypted_chat_received), substring = true).assertCountEquals(0)
     }
 
-    @Test fun correlatedGrantDoesNotDuplicateTheRecipientStatusAndUnrelatedDevicesSeeNoReceipt() {
+    @Test fun keyResponsesAreVisibleWithoutDuplicatingRecipientStatusOrOfferingRetryToOtherDevices() {
         var ownRequestPresent by mutableStateOf(true)
         var recipientDevice by mutableStateOf(true)
         compose.setContent {
@@ -170,7 +180,7 @@ class EncryptedChatServiceStatesUiTest {
                         false, false, {}, {}, isRecipientDevice = recipientDevice, hasOwnGenerationRequest = ownRequestPresent,
                         hasGenerationKey = true, requestStatus = EncryptedChatRequestStatus.RECEIVED)
                     EncryptedChatServiceMessage(EncryptedChatPayload("key_reject", KEY), "Владелец", null,
-                        false, false, {}, {}, isRecipientDevice = false)
+                        false, false, {}, {}, isRecipientDevice = false, requestStatus = EncryptedChatRequestStatus.REJECTED)
                 }
             }
         }
@@ -181,7 +191,11 @@ class EncryptedChatServiceStatesUiTest {
         compose.onAllNodesWithText(resource(R.string.encrypted_chat_received), substring = true).assertCountEquals(1)
         compose.onAllNodesWithTag(STATUS_TAG).assertCountEquals(1)
         compose.runOnIdle { recipientDevice = false }
+        val unavailable = resource(R.string.encrypted_chat_recipient_unavailable)
+        compose.onNodeWithText(resource(R.string.encrypted_chat_key_granted, "Владелец") + " " + unavailable).assertIsDisplayed()
+        compose.onNodeWithText(resource(R.string.encrypted_chat_key_rejected, "Владелец") + " " + unavailable).assertIsDisplayed()
         compose.onAllNodesWithTag(STATUS_TAG).assertCountEquals(0)
+        compose.onNodeWithTag(REQUEST_TAG).assertDoesNotExist()
     }
 
     @Test fun rawGrantAndRejectDoNotAssertUnverifiedRecipientState() {
@@ -216,6 +230,26 @@ class EncryptedChatServiceStatesUiTest {
         compose.runOnIdle { assertEquals(listOf(KEY), requested) }
     }
 
+    @Test fun keyResponseLabelsUseTheViewerPerspectiveAndKeepTheDeviceName() {
+        var senderIsViewer by mutableStateOf(false)
+        var recipient by mutableStateOf(EncryptedKeyResponseRecipient("Анна", "ThinkPad", false))
+        var kind by mutableStateOf("key_grant")
+        compose.setContent {
+            WokspaceTheme(darkTheme = true, dynamicColor = false) {
+                EncryptedChatServiceMessage(EncryptedChatPayload(kind, KEY), "Касандра", null,
+                    false, false, {}, {}, isOwnAuthor = senderIsViewer, recipient = recipient)
+            }
+        }
+        compose.onNodeWithText(resource(R.string.encrypted_chat_grant_to_device, "Касандра", "Анна", "ThinkPad")).assertIsDisplayed()
+        compose.runOnIdle { kind = "key_reject" }
+        compose.onNodeWithText(resource(R.string.encrypted_chat_reject_to_device, "Касандра", "Анна", "ThinkPad")).assertIsDisplayed()
+        compose.runOnIdle { recipient = recipient.copy(isViewer = true) }
+        compose.onNodeWithText(resource(R.string.encrypted_chat_reject_to_me, "Касандра", "ThinkPad")).assertIsDisplayed()
+        compose.runOnIdle { senderIsViewer = true; recipient = recipient.copy(deviceName = " ") }
+        compose.onNodeWithText(resource(R.string.encrypted_chat_reject_self, resource(R.string.encrypted_chat_unknown_device)))
+            .assertIsDisplayed()
+    }
+
     @Test fun rotationNoticeDistinguishesOwnerKeyFromParticipantRequestAndAvoidsDuplicateRequests() {
         var hasKey by mutableStateOf(true)
         var ownerAnnouncement by mutableStateOf(true)
@@ -246,7 +280,8 @@ class EncryptedChatServiceStatesUiTest {
     }
 
     private fun request() = EncryptedChatPayload("key_request", KEY, deviceId = "another-device", deviceName = "Android")
-    private fun resource(id: Int) = InstrumentationRegistry.getInstrumentation().targetContext.getString(id)
+    private fun resource(id: Int, vararg args: Any) =
+        InstrumentationRegistry.getInstrumentation().targetContext.getString(id, *args)
     companion object {
         private const val KEY = "11111111-1111-4111-8111-111111111111"
         private const val SERVICE_TAG = "encrypted-service-message"

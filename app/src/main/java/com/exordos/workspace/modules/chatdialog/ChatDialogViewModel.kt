@@ -228,6 +228,10 @@ class ChatDialogViewModel(
         },
     )
     internal val quoteStates: StateFlow<Map<String, MessageQuoteState>> = quoteResolver.states
+    private val keyRequestResolver = MessageQuoteResolver(viewModelScope, encryptionRuntime::lookupKeyRequests)
+    internal val keyRequestStates: StateFlow<Map<String, MessageQuoteState>> = keyRequestResolver.states
+
+    internal fun loadKeyRequest(uuid: String) = keyRequestResolver.load(listOf(uuid))
 
     private suspend fun presentQuote(message: MessageUIO): MessageUIO? {
         if (message.payload.kind == "markdown") return message
@@ -290,6 +294,7 @@ class ChatDialogViewModel(
         viewModelScope.launch {
             repo.messageDeletedEvents.collect { messageUuid ->
                 quoteResolver.invalidate(messageUuid)
+                keyRequestResolver.invalidate(messageUuid)
                 messageSelection.removeMessage(messageUuid)
                 clearDeletedComposerReference(messageUuid)
             }
@@ -297,6 +302,7 @@ class ChatDialogViewModel(
         viewModelScope.launch {
             repo.streamDeletedEvents.collect { streamUuid ->
                 quoteResolver.reset() // Also reject late lookups for uncached cross-chat sources.
+                if (streamUuid == chatId) keyRequestResolver.reset()
                 if (editingMessage?.streamUuid == streamUuid) clearEditingMessage()
                 _quotedMessages.value.filter { it.message.streamUuid == streamUuid }.forEach(::clearQuotingMessage)
                 selectedMessages().filter { it.streamUuid == streamUuid }.forEach { messageSelection.removeMessage(it.uuid) }
@@ -308,7 +314,12 @@ class ChatDialogViewModel(
             }
         }
         viewModelScope.launch {
-            repo.messageUpdatedEvents.collect { message -> presentQuote(message)?.let(quoteResolver::update) ?: quoteResolver.invalidate(message.uuid) }
+            repo.messageUpdatedEvents.collect { message ->
+                presentQuote(message)?.let(quoteResolver::update) ?: quoteResolver.invalidate(message.uuid)
+                if (message.streamUuid == chatId && message.payload.kind == "key_request") {
+                    keyRequestResolver.update(message)
+                }
+            }
         }
         viewModelScope.launch {
             var accountIdentity: Pair<String?, String?>? = null
@@ -316,10 +327,14 @@ class ChatDialogViewModel(
                 baseUrl to user?.uuid
             }.distinctUntilChanged().collect { identity ->
                 if (identity.first != null && identity.second != null) {
-                    if (accountIdentity != null && accountIdentity != identity) quoteResolver.reset()
+                    if (accountIdentity != null && accountIdentity != identity) {
+                        quoteResolver.reset()
+                        keyRequestResolver.reset()
+                    }
                     accountIdentity = identity
                 } else if (accountIdentity != null) {
                     quoteResolver.reset()
+                    keyRequestResolver.reset()
                     accountIdentity = null
                 }
             }
@@ -367,6 +382,7 @@ class ChatDialogViewModel(
 
     fun onChatClosed() {
         repo.closeConversation(conversationOwner)
+        keyRequestResolver.reset()
         historyLoadJob?.cancel()
         historyLoadJob = null
     }

@@ -86,6 +86,26 @@ class ChatHistoryPresentationTest {
         assertTrue(result.ownGenerationRequests.isEmpty())
     }
 
+    @Test fun `response recipient is bound to the exact request generation device stream and project`() {
+        val requestId = "11111111-1111-4111-8111-111111111111"
+        val request = message(requestId, kind = "key_request", viewer = "recipient").copy(projectId = "project")
+        val response = message("response", kind = "key_grant", viewer = "sender").copy(
+            projectId = "project",
+            payload = MessagePayloadUIO("key_grant", keyUuid = "generation", requestMessageUuid = requestId,
+                recipientDeviceId = "device"),
+        )
+        val history = derive(listOf(response), pool = listOf(request))
+        assertEquals(request, history.keyRequestsByUuid[requestId])
+        assertTrue(request.matchesKeyResponse(response, "project"))
+        assertTrue(request.copy(projectId = null).matchesKeyResponse(response, "project"))
+        assertFalse(request.matchesKeyResponse(response, "different-project"))
+        assertFalse(request.copy(projectId = "different-project").matchesKeyResponse(response, "project"))
+        assertFalse(request.copy(streamUuid = "different-stream").matchesKeyResponse(response, "project"))
+        assertFalse(request.matchesKeyResponse(response.copy(payload = response.payload.copy(keyUuid = "other")), "project"))
+        assertFalse(request.matchesKeyResponse(response.copy(payload = response.payload.copy(recipientDeviceId = "other")), "project"))
+        assertFalse(request.matchesKeyResponse(response.copy(payload = response.payload.copy(requestMessageUuid = "missing")), "project"))
+    }
+
     @Test fun `new history and generation snapshots replace previously derived request decisions`() {
         val oldRequest = message("old", kind = "key_request")
         val newerRequest = message("new", "2026-10-15T11:00:00Z", kind = "key_request")

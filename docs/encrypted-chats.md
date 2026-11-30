@@ -32,6 +32,10 @@ are collected across topics. A generation is identified by `key_uuid`.
 - Grants and rejections must match a pending request and come from a currently authorized
   owner or administrator. An accepted receipt atomically records completion and removes
   the request private key. Out-of-order history/realtime delivery is supported.
+- Chat history keeps key requests visible after a decision. Grant and rejection notices
+  show the sender, recipient and requesting device when the referenced request is available.
+  Android can look up an older request by message UUID through the authenticated message API.
+  Only the recipient device displays its verified receipt or retry action.
 - Only the owner can announce a new generation. Failed or uncertain rotation retains the
   staged material and keeps the previously available sending generation usable.
 
