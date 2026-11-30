@@ -789,6 +789,94 @@ class EncryptedConversationUiTest {
         } finally { release.countDown(); fixture.beforeImageResponse = null }
     }
 
+    @Test fun keyResponsesIdentifyRecipientAndDeviceFromHistoryAndAnOlderRequest() = runBlocking {
+        val grantContent = WorkspaceChatCrypto.toBase64(ByteArray(89) { 1 })
+        val requests = listOf("Pixel 8", "ThinkPad X1", "MacBook Air").mapIndexed { index, device ->
+            fixture.messages.last().copy(
+                uuid = UUID.randomUUID().toString(),
+                createdAt = "2026-10-15T10:00:${10 + index}Z",
+                authorUuid = PARTICIPANT,
+                userUuid = PARTICIPANT,
+                isOwn = false,
+                payload = MessageResponsePayload(
+                    kind = "key_request",
+                    keyUuid = CURRENT,
+                    deviceId = "test-device-$index",
+                    deviceName = device,
+                    publicKey = WorkspaceChatCrypto.toBase64(ByteArray(32) { (index + 1).toByte() }),
+                ),
+            )
+        }
+        val grantRequest = requests[0]
+        val olderRequest = requests[1]
+        val pendingRequest = requests[2]
+        val responses = listOf(grantRequest to "key_grant", olderRequest to "key_reject")
+            .mapIndexed { index, (request, kind) ->
+                fixture.messages.last().copy(
+                    uuid = UUID.randomUUID().toString(),
+                    createdAt = "2026-10-15T10:00:${13 + index}Z",
+                    payload = MessageResponsePayload(
+                        kind = kind,
+                        content = if (kind == "key_grant") grantContent else "",
+                        keyUuid = CURRENT,
+                        requestMessageUuid = request.uuid,
+                        senderDeviceId = address.scope.deviceId,
+                        recipientDeviceId = request.payload.deviceId,
+                    ),
+                ) to request
+            }
+        val visible = listOf(grantRequest, pendingRequest) + responses.map { it.first }
+        fixture.referencedMessages += olderRequest
+        fixture.messages.addAll(visible)
+        withContext(Dispatchers.Main) { chat.repo.addMessages(visible.map { it.toUio() }) }
+        showConversation()
+        compose.waitUntil(10_000) {
+            visible.all { chat.encryptedPresentations.value[it.uuid] is EncryptedChatPresentation.Service }
+        }
+        for ((message, request) in responses) {
+            compose.onNode(hasScrollToIndexAction()).performScrollToIndex(fixture.messages.indexOf(message))
+            val inResponse = hasAnyAncestor(hasTestTag("chat-message-${message.uuid}"))
+            val label = compose.onNode(inResponse and hasText("Анна Соколова", substring = true) and
+                hasText(requireNotNull(request.payload.deviceName), substring = true), useUnmergedTree = true)
+            compose.waitUntil(5_000) { label.isDisplayed() }
+            label.assertIsDisplayed()
+            compose.onNode(inResponse and hasClickAction(), useUnmergedTree = true).assertDoesNotExist()
+        }
+        assertEquals(listOf(olderRequest.uuid), fixture.requestedMessageUuids.toList())
+        val answeredRequestRow = hasAnyAncestor(hasTestTag("chat-message-${grantRequest.uuid}"))
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(fixture.messages.indexOf(grantRequest))
+        compose.onNode(answeredRequestRow and hasText("Pixel 8", substring = true), useUnmergedTree = true).assertIsDisplayed()
+        compose.onNode(answeredRequestRow and hasClickAction(), useUnmergedTree = true).assertDoesNotExist()
+        val pendingRequestRow = hasAnyAncestor(hasTestTag("chat-message-${pendingRequest.uuid}"))
+        compose.onNode(pendingRequestRow and hasText("MacBook Air", substring = true), useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithText(grantContent, substring = true).assertDoesNotExist()
+        compose.onNodeWithTag("encrypted-request-status-$CURRENT").assertDoesNotExist()
+        assertTrue(fixture.sentPayloads.isEmpty())
+
+        // Loading the original request into history keeps the rejected request visible.
+        fixture.referencedMessages.remove(olderRequest)
+        fixture.messages.add(fixture.messages.indexOf(pendingRequest), olderRequest)
+        withContext(Dispatchers.Main) { chat.repo.addMessages(listOf(olderRequest.toUio())) }
+        compose.waitUntil(10_000) {
+            chat.encryptedPresentations.value[olderRequest.uuid] is EncryptedChatPresentation.Service &&
+                chat.streamTopicMessages.value["$STREAM.$TOPIC"].orEmpty().any { it.uuid == olderRequest.uuid } &&
+                chat.encryptedChatState.value.requests.any {
+                    it.message.uuid == olderRequest.uuid && it.outcome == EncryptedChatRequestOutcome.REJECTED
+                }
+        }
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(fixture.messages.indexOf(olderRequest))
+        val olderRequestRow = hasAnyAncestor(hasTestTag("chat-message-${olderRequest.uuid}"))
+        val olderRequestLabel = compose.onNode(
+            olderRequestRow and hasText("ThinkPad X1", substring = true), useUnmergedTree = true,
+        )
+        compose.waitUntil(5_000) { olderRequestLabel.isDisplayed() }
+        olderRequestLabel.assertIsDisplayed()
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val rejected = context.getString(R.string.encrypted_chat_request_rejected_status)
+        compose.onNode(olderRequestRow and hasText(rejected), useUnmergedTree = true).assertIsDisplayed()
+        compose.onNode(olderRequestRow and hasClickAction(), useUnmergedTree = true).assertDoesNotExist()
+    }
+
     @Test fun rejectedRequestSurvivesReopeningTheConversationAndCanBeRetried() = runBlocking {
         try {
             chat.encryptionRuntime.readySession()
@@ -1050,6 +1138,8 @@ internal class EncryptedConversationServer : Closeable {
     val bindings = listOf(StreamBindingResponseData(UUID.randomUUID().toString(), "owner", STREAM, OWNER),
         StreamBindingResponseData(UUID.randomUUID().toString(), "member", STREAM, PARTICIPANT))
     val messages = CopyOnWriteArrayList<MessageResponse>()
+    val referencedMessages = CopyOnWriteArrayList<MessageResponse>()
+    val requestedMessageUuids = CopyOnWriteArrayList<String>()
     val sentPlaintexts = CopyOnWriteArrayList<String>()
     val editedPlaintexts = CopyOnWriteArrayList<String>()
     val sentPayloads = CopyOnWriteArrayList<MessageResponsePayload>()
@@ -1181,7 +1271,9 @@ internal class EncryptedConversationServer : Closeable {
             path == "/api/workspace/v1/messenger/messages/" && method == "GET" -> {
                 val requested = URI(route).rawQuery.orEmpty().split('&').filter { it.substringBefore('=').startsWith("uuid") }
                     .map { URLDecoder.decode(it.substringAfter('='), "UTF-8") }
-                respond(connection, Json.encodeToString(messages.filter { requested.isEmpty() || it.uuid in requested }
+                requestedMessageUuids.addAll(requested)
+                val found = if (requested.isEmpty()) messages else (messages + referencedMessages).filter { it.uuid in requested }
+                respond(connection, Json.encodeToString(found
                     .map { it.copy(isOwn = it.authorUuid == requestingUser) }))
             }
             path == "/api/workspace/v1/messenger/messages/" && method == "POST" -> {

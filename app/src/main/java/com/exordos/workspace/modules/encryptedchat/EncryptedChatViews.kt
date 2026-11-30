@@ -122,8 +122,9 @@ private fun AnnotatedString.Builder.encryptedLink(tag: String, label: String, en
 }
 
 @Composable
-private fun EncryptedServiceText(text: AnnotatedString, modifier: Modifier = Modifier, color: Color = EncryptedChatServiceColor) {
-    Text(text, modifier.fillMaxWidth(), color = color,
+private fun EncryptedServiceText(text: AnnotatedString, modifier: Modifier = Modifier,
+                                 color: Color = EncryptedChatServiceColor, fillWidth: Boolean = true) {
+    Text(text, if (fillWidth) modifier.fillMaxWidth() else modifier, color = color,
         fontFamily = InterFontFamily, fontSize = 14.sp, lineHeight = 17.sp,
         letterSpacing = 0.sp, fontWeight = FontWeight.Normal, textAlign = TextAlign.Center)
 }
@@ -226,8 +227,10 @@ fun EncryptedChatIntroduction(owner: Boolean, state: EncryptedChatSessionState,
     }
 }
 
+internal data class EncryptedKeyResponseRecipient(val name: String, val deviceName: String?, val isViewer: Boolean)
+
 @Composable
-fun EncryptedChatServiceMessage(payload: EncryptedChatPayload, authorName: String,
+internal fun EncryptedChatServiceMessage(payload: EncryptedChatPayload, authorName: String,
     requestOutcome: EncryptedChatRequestOutcome?, canManage: Boolean, pending: Boolean,
     onGrant: () -> Unit, onReject: () -> Unit, canGrant: Boolean = canManage,
     isOwnDeviceRequest: Boolean = false, isRecipientDevice: Boolean = false,
@@ -235,15 +238,35 @@ fun EncryptedChatServiceMessage(payload: EncryptedChatPayload, authorName: Strin
     hasOwnGenerationRequest: Boolean = false, requestStatus: EncryptedChatRequestStatus? = null,
     onRequestKey: (String) -> Unit = {},
     isLatestOwnGenerationRequest: Boolean = true,
+    isOwnAuthor: Boolean = false,
+    recipient: EncryptedKeyResponseRecipient? = null,
 ) {
-    val ownerRequestSuffix = stringResource(if (canManage) R.string.encrypted_chat_owner_request_suffix else R.string.encrypted_chat_request_notice)
-    val confirm = stringResource(R.string.encrypted_chat_confirm_request)
-    val or = stringResource(R.string.encrypted_chat_or)
-    val reject = stringResource(R.string.encrypted_chat_reject_inline)
     when (payload.kind) {
-        "key_request" -> {
-            if (isOwnDeviceRequest) {
-                if (!isLatestOwnGenerationRequest) return
+        "key_request" -> Column(
+            Modifier.fillMaxWidth().padding(vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            val device = payload.deviceName?.trim().orEmpty().ifBlank { stringResource(R.string.encrypted_chat_unknown_device) }
+            val title = if (isOwnAuthor || isOwnDeviceRequest) {
+                stringResource(R.string.encrypted_chat_request_own_device, device)
+            } else {
+                stringResource(R.string.encrypted_chat_request_by_device, authorName, device)
+            }
+            val canRespond = !isOwnDeviceRequest && canManage && requestOutcome == EncryptedChatRequestOutcome.PENDING
+            val actionPrefix = stringResource(R.string.encrypted_chat_owner_request_suffix)
+            val confirm = stringResource(R.string.encrypted_chat_confirm_request)
+            val or = stringResource(R.string.encrypted_chat_or)
+            val reject = stringResource(R.string.encrypted_chat_reject_inline)
+            EncryptedServiceText(buildAnnotatedString {
+                append(title)
+                if (canRespond) {
+                    append(actionPrefix)
+                    encryptedLink("confirm-request", confirm, !pending && canGrant, onGrant)
+                    append(or)
+                    encryptedLink("reject-request", reject, !pending, onReject)
+                }
+            }, Modifier.testTag("encrypted-service-message"), EncryptedChatAccent)
+            if (isOwnDeviceRequest && isLatestOwnGenerationRequest) {
                 // A historical grant does not mean this device still has the key or request secret.
                 val status = if (!hasGenerationKey) requestStatus ?: when (requestOutcome) {
                     EncryptedChatRequestOutcome.REJECTED -> EncryptedChatRequestStatus.REJECTED
@@ -254,27 +277,71 @@ fun EncryptedChatServiceMessage(payload: EncryptedChatPayload, authorName: Strin
                     else -> EncryptedChatRequestStatus.REQUESTED
                 }
                 EncryptedChatRequestAccess(payload.keyUuid, status, pending, onRequestKey)
-            } else if (requestOutcome == EncryptedChatRequestOutcome.PENDING) {
-                EncryptedServiceText(buildAnnotatedString {
-                    withStyle(SpanStyle(color = EncryptedChatLinkColor)) { append(authorName) }
-                    append(ownerRequestSuffix)
-                    if (canManage) {
-                        encryptedLink("confirm-request", confirm, !pending && canGrant, onGrant)
-                        append(or)
-                        encryptedLink("reject-request", reject, !pending, onReject)
-                    }
-                }, Modifier.padding(vertical = 12.dp).testTag("encrypted-service-message"))
+            } else {
+                val outcome = when (requestOutcome) {
+                    EncryptedChatRequestOutcome.GRANTED -> R.string.encrypted_chat_key_sent
+                    EncryptedChatRequestOutcome.REJECTED -> R.string.encrypted_chat_request_rejected_status
+                    else -> null
+                }
+                if (outcome != null) {
+                    EncryptedServiceText(AnnotatedString(stringResource(outcome)), color = EncryptedChatAccent)
+                }
             }
         }
-        // The correlated request row presents pending/rejected/received in place;
-        // grant and rejection envelopes must not duplicate that recipient status.
-        "key_grant", "key_reject" -> if (isRecipientDevice && !hasOwnGenerationRequest) {
-            val verifiedStatus = when {
-                payload.kind == "key_grant" && hasGenerationKey && requestStatus == EncryptedChatRequestStatus.RECEIVED -> EncryptedChatRequestStatus.RECEIVED
-                payload.kind == "key_reject" && requestStatus == EncryptedChatRequestStatus.REJECTED -> EncryptedChatRequestStatus.REJECTED
-                else -> null
+        "key_grant", "key_reject" -> Column(
+            Modifier.fillMaxWidth().padding(vertical = 12.dp).testTag("encrypted-service-message"),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            val granted = payload.kind == "key_grant"
+            val device = recipient?.deviceName?.trim().orEmpty().ifBlank { stringResource(R.string.encrypted_chat_unknown_device) }
+            val title = when {
+                recipient == null -> {
+                    val notice = if (granted) R.string.encrypted_chat_key_granted else R.string.encrypted_chat_key_rejected
+                    stringResource(notice, authorName) + " " + stringResource(R.string.encrypted_chat_recipient_unavailable)
+                }
+                isOwnAuthor && recipient.isViewer -> stringResource(
+                    if (granted) R.string.encrypted_chat_grant_self else R.string.encrypted_chat_reject_self, device,
+                )
+                isOwnAuthor -> stringResource(
+                    if (granted) R.string.encrypted_chat_grant_own else R.string.encrypted_chat_reject_own, recipient.name, device,
+                )
+                recipient.isViewer -> stringResource(
+                    if (granted) R.string.encrypted_chat_grant_to_me else R.string.encrypted_chat_reject_to_me, authorName, device,
+                )
+                else -> stringResource(
+                    if (granted) R.string.encrypted_chat_grant_to_device else R.string.encrypted_chat_reject_to_device,
+                    authorName, recipient.name, device,
+                )
             }
-            if (verifiedStatus != null) EncryptedChatRequestAccess(payload.keyUuid, verifiedStatus, pending, onRequestKey)
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    painterResource(if (granted) R.drawable.ic_check else R.drawable.ic_close_small),
+                    contentDescription = null,
+                    modifier = Modifier.size(24.dp),
+                    tint = EncryptedChatAccent,
+                )
+                EncryptedServiceText(
+                    AnnotatedString(title), Modifier.weight(1f, fill = false), EncryptedChatAccent, fillWidth = false,
+                )
+            }
+
+            // A correlated request row already presents the recipient status.
+            if (isRecipientDevice && !hasOwnGenerationRequest) {
+                val verifiedStatus = when {
+                    payload.kind == "key_grant" && hasGenerationKey &&
+                        requestStatus == EncryptedChatRequestStatus.RECEIVED -> EncryptedChatRequestStatus.RECEIVED
+                    payload.kind == "key_reject" &&
+                        requestStatus == EncryptedChatRequestStatus.REJECTED -> EncryptedChatRequestStatus.REJECTED
+                    else -> null
+                }
+                if (verifiedStatus != null) {
+                    EncryptedChatRequestAccess(payload.keyUuid, verifiedStatus, pending, onRequestKey)
+                }
+            }
         }
         "key_announced" -> Column(Modifier.fillMaxWidth().padding(vertical = 12.dp).testTag("encrypted-service-message"),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {

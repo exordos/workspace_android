@@ -28,6 +28,7 @@ import com.exordos.workspace.data.EventsRepository
 import com.exordos.workspace.data.ConfirmedAccountContext
 import com.exordos.workspace.data.confirmedAccountContext
 import com.exordos.workspace.data.crypto.EncryptedChatKeyStore
+import com.exordos.workspace.data.remote.ApiError
 import com.exordos.workspace.data.remote.ApiResult
 import com.exordos.workspace.data.remote.WorkspaceAPIClient
 import com.exordos.workspace.data.remote.dto.EncryptedEditMessageRequest
@@ -425,6 +426,28 @@ class EncryptedChatRuntime internal constructor(
                 throw EncryptedChatException(EncryptedChatFailure.INVALID_MESSAGE)
             repo.updateMessage(raw)
             raw
+        }
+    }
+
+    /** Read request metadata for labels without ingesting it into the key session. */
+    internal suspend fun lookupKeyRequests(ids: List<String>): ApiResult<List<MessageUIO>, ApiError> {
+        val confirmed = account ?: throw EncryptedChatException(EncryptedChatFailure.STALE)
+        val active = session ?: throw EncryptedChatException(EncryptedChatFailure.STALE)
+        requireBound(confirmed)
+        if (!active.isCurrent()) throw EncryptedChatException(EncryptedChatFailure.STALE)
+        val result = client.performRequest(
+            confirmed.pin(MessagesByIdsRequest(ids)), serverId, confirmed.serverConfig(),
+        )
+        return withCurrentStream {
+            requireBound(confirmed)
+            if (session !== active || !active.isCurrent()) throw EncryptedChatException(EncryptedChatFailure.STALE)
+            when (result) {
+                is ApiResult.Success -> ApiResult.Success(result.value.filter {
+                    it.payload.kind == "key_request" && it.streamUuid == streamId &&
+                        (it.projectId == null || it.projectId == confirmed.projectUuid)
+                })
+                is ApiResult.Error -> result
+            }
         }
     }
 

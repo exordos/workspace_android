@@ -124,6 +124,8 @@ import com.exordos.workspace.data.uio.MessageUIO
 import com.exordos.workspace.modules.encryptedchat.EncryptedChatPresentation
 import com.exordos.workspace.modules.encryptedchat.EncryptedChatRequestStatus
 import com.exordos.workspace.modules.encryptedchat.EncryptedChatServiceMessage
+import com.exordos.workspace.modules.encryptedchat.EncryptedKeyResponseRecipient
+import com.exordos.workspace.data.remote.dto.parseCanonicalUuid
 import com.exordos.workspace.modules.encryptedchat.EncryptedChatIntroduction
 import com.exordos.workspace.modules.encryptedchat.EncryptedChatBackground
 import com.exordos.workspace.modules.encryptedchat.EncryptedChatLock
@@ -729,26 +731,49 @@ internal fun ChatMessage(
                 TextMessageView(item, viewModel, navController, onImageLoad, onForwardMessage,
                     lockedPresentation = encryptedPresentation)
             } else if (encryptedPresentation is EncryptedChatPresentation.Service) {
-                val ownRequestKey = history.requestKey(item.streamUuid, encryptedPresentation.payload.keyUuid)
+                val payload = encryptedPresentation.payload
+                val ownRequestKey = history.requestKey(item.streamUuid, payload.keyUuid)
                 val users by viewModel.users.collectAsStateWithLifecycle()
-                val author = users.firstOrNull { it.uuid == item.authorUuid }
+                val member = stringResource(R.string.encrypted_chat_member)
+                fun userLabel(uuid: String): String = users.firstOrNull { it.uuid == uuid }
+                    ?.displayableName()?.takeIf { it.isNotBlank() }
+                    ?: uuid.takeIf { it.isNotBlank() }?.let { "#${it.take(8)}" } ?: member
+                val requestUuid = payload.requestMessageUuid?.let(::parseCanonicalUuid)
+                    ?.takeIf { payload.kind == "key_grant" || payload.kind == "key_reject" }
+                val projectId = viewModel.userViewModel.selectedServer.value?.projectUuid
+                val request = requestUuid?.let { reference ->
+                    val local = history.keyRequestsByUuid[reference]?.takeIf { it.matchesKeyResponse(item, projectId) }
+                    if (local != null) local else {
+                        val states by viewModel.keyRequestStates.collectAsStateWithLifecycle()
+                        LaunchedEffect(viewModel, reference, projectId) {
+                            viewModel.loadKeyRequest(reference)
+                        }
+                        (states[reference] as? MessageQuoteState.Ready)?.message
+                            ?.takeIf { it.matchesKeyResponse(item, projectId) }
+                    }
+                }
+                val hasGenerationKey = encryptedChatState.localKeys.any { it.available && it.keyUuid == payload.keyUuid }
                 EncryptedChatServiceMessage(
-                    payload = encryptedPresentation.payload,
-                    authorName = author?.displayableName() ?: stringResource(R.string.encrypted_chat_member),
+                    payload = payload,
+                    authorName = userLabel(item.authorUuid),
                     requestOutcome = encryptedChatState.requests.firstOrNull { it.message.uuid == item.uuid }?.outcome,
                     canManage = encryptedChatState.canManageKeys,
                     pending = encryptedChatState.pending,
                     onGrant = { viewModel.grantEncryptionRequest(item.uuid) },
                     onReject = { viewModel.rejectEncryptionRequest(item.uuid) },
-                    canGrant = encryptedChatState.localKeys.any { it.available && it.keyUuid == encryptedPresentation.payload.keyUuid },
-                    isOwnDeviceRequest = item.authorUuid == history.viewerUuid && encryptedPresentation.payload.deviceId == history.deviceId,
-                    isRecipientDevice = encryptedChatState.deviceId != null && encryptedPresentation.payload.recipientDeviceId == encryptedChatState.deviceId,
-                    hasGenerationKey = encryptedChatState.localKeys.any { it.available && it.keyUuid == encryptedPresentation.payload.keyUuid },
+                    canGrant = hasGenerationKey,
+                    isOwnDeviceRequest = item.authorUuid == history.viewerUuid && history.deviceId != null && payload.deviceId == history.deviceId,
+                    isRecipientDevice = encryptedChatState.deviceId != null && payload.recipientDeviceId == encryptedChatState.deviceId,
+                    hasGenerationKey = hasGenerationKey,
                     isOwnerAnnouncement = encryptedChatState.canRotate && item.authorUuid == history.viewerUuid,
                     hasOwnGenerationRequest = ownRequestKey != null && ownRequestKey in history.ownGenerationRequests,
-                    requestStatus = encryptedChatState.requestStatus[encryptedPresentation.payload.keyUuid],
+                    requestStatus = encryptedChatState.requestStatus[payload.keyUuid],
                     onRequestKey = viewModel::requestEncryptionKey,
                     isLatestOwnGenerationRequest = ownRequestKey != null && history.latestOwnRequestUuids[ownRequestKey] == item.uuid,
+                    isOwnAuthor = item.authorUuid == history.viewerUuid,
+                    recipient = request?.let {
+                        EncryptedKeyResponseRecipient(userLabel(it.authorUuid), it.payload.deviceName, it.authorUuid == history.viewerUuid)
+                    },
                 )
             } else if (item.payload.kind != "markdown" && item.payload.kind in setOf("e2ee", "key_request", "key_grant", "key_reject", "key_announced")) {
                 // Never flash raw ciphertext while the scoped presentation is being prepared.
