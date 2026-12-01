@@ -48,6 +48,9 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -100,6 +103,7 @@ import com.exordos.workspace.modules.home.HomeScreenContent
 import com.exordos.workspace.modules.home.HomeViewModel
 import com.exordos.workspace.ui.AddChatToFolder
 import com.exordos.workspace.ui.CreateTopic
+import com.exordos.workspace.ui.RetrySnackbarHost
 import com.exordos.workspace.ui.theme.InterFontFamily
 import com.exordos.workspace.ui.theme.LocalWorkspaceColorsPalette
 
@@ -124,6 +128,7 @@ fun ChatScreenContent(
     val scope = rememberCoroutineScope()
     val folders by chatViewModel.folders.collectAsStateWithLifecycle()
     val shouldShowCreateTopicView by chatViewModel.shouldShowCreateTopicView.collectAsStateWithLifecycle()
+    val additionalQueryState by chatViewModel.additionalQueryState.collectAsStateWithLifecycle()
     val queryState by chatViewModel.queryState.collectAsState()
     val chatToAdd by chatViewModel.chatToAdd.collectAsState()
 
@@ -134,6 +139,7 @@ fun ChatScreenContent(
 
     val createState by chatViewModel.createQueryState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(cameBack?.value) {
         if (cameBack?.value == true) {
@@ -142,6 +148,22 @@ fun ChatScreenContent(
                 "from_detail_back",
                 false
             )
+        }
+    }
+
+    LaunchedEffect(additionalQueryState) {
+        when (val current = additionalQueryState) {
+            is QueryState.Error -> {
+                val result = snackbarHostState.showSnackbar(
+                    message = "Не удалось загрузить данные",
+                    actionLabel = "Повторить",
+                    duration = SnackbarDuration.Indefinite,
+                )
+                if (result == SnackbarResult.ActionPerformed) {
+                    chatViewModel.eventsRepo.value?.loadServerSettings()
+                }
+            }
+            else -> Unit
         }
     }
 
@@ -195,6 +217,7 @@ fun ChatScreenContent(
     }
 
     Scaffold(
+        snackbarHost = { RetrySnackbarHost(snackbarHostState) },
         topBar = {
             CenterAlignedTopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(

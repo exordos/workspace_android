@@ -11,12 +11,13 @@ import com.exordos.workspace.R
 @Composable
 fun AnimatedGif(
     modifier: Modifier,
+    drawable: Int = R.drawable.loader,
     contentScale: ContentScale = ContentScale.Fit,
 ) {
     val context = LocalContext.current
     AsyncImage(
         model = ImageRequest.Builder(context)
-            .data(R.drawable.loader)
+            .data(drawable)
             .build(),
         contentDescription = null,
         modifier = modifier,
