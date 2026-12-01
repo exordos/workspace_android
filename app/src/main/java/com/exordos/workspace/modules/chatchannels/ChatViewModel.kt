@@ -288,6 +288,15 @@ class ChatViewModel(
             initialValue = QueryState.Idle,
         )
 
+    val additionalQueryState: StateFlow<QueryState> = eventsRepo
+        .flatMapLatest { repo ->
+            repo?.additionalQueryState ?: flowOf(QueryState.Idle)
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = QueryState.Idle,
+        )
     private val _topicsQueryState = MutableStateFlow<QueryState>(QueryState.Idle)
     val topicsQueryState: StateFlow<QueryState> = _topicsQueryState
 

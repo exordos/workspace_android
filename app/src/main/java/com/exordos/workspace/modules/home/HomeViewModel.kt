@@ -43,6 +43,15 @@ class HomeViewModel(
             started = SharingStarted.WhileSubscribed(5_000),
             initialValue = QueryState.Idle,
         )
+    val additionalQueryState: StateFlow<QueryState> = eventsRepo
+        .flatMapLatest { repo ->
+            repo?.additionalQueryState ?: flowOf(QueryState.Idle)
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = QueryState.Idle,
+        )
     val streams: StateFlow<List<StreamUIO>> = eventsRepo
         .flatMapLatest { repo ->
             repo?.streams ?: flowOf(emptyList())

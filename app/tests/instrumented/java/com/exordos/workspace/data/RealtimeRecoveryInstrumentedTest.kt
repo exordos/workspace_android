@@ -35,6 +35,7 @@ import com.exordos.workspace.data.remote.dto.MessageResponse
 import com.exordos.workspace.data.remote.dto.MessageResponsePayload
 import com.exordos.workspace.modules.chatdialog.ChatDialogViewModel
 import com.exordos.workspace.modules.chatdialog.AttachmentStorage
+import com.exordos.workspace.modules.chooseserver.QueryState
 import java.io.DataInputStream
 import java.io.File
 import java.net.InetAddress
@@ -124,12 +125,13 @@ class RealtimeRecoveryInstrumentedTest {
                         }
                         assertEquals(listOf(10, 11), server.socketCursors.toList())
                         assertEquals(2, server.historyRequests)
-                        assertTrue(chat.isLoading.value) // Ordinary request A is still held.
+                        assertEquals(QueryState.Loading, chat.historyQueryState.value) // Ordinary request A is still held.
                         assertTrue(events.messageDao.observeMessages("stream", "topic").first().isEmpty())
                         assertTrue(events.messages.first().isEmpty())
                         // B has committed an empty, fresh history. Now finish the obsolete A with [M].
                         server.releaseHistory.countDown()
-                        withTimeout(5_000) { chat.isLoading.first { !it } }
+                        val historyState = withTimeout(5_000) { chat.historyQueryState.first { it != QueryState.Loading } }
+                        assertEquals(QueryState.Idle, historyState)
                         assertTrue("Obsolete history resurrected M", events.messageDao.observeMessages("stream", "topic").first().isEmpty())
                         assertTrue(events.messages.first().isEmpty())
                         assertFalse(chat.streamTopicMessages.value["stream.topic"].orEmpty().any { it.uuid == "deleted-before-recovery" })
@@ -141,7 +143,7 @@ class RealtimeRecoveryInstrumentedTest {
                         assertEquals(listOf("live-after-overlap"), events.messageDao.observeMessages("stream", "topic").first().map { it.uuid })
                         assertFalse(events.messages.first().any { it.uuid == "deleted-before-recovery" })
                         withContext(Dispatchers.Main) { chat.onChatClosed(); chat.onChatOpened() }
-                        assertFalse(chat.isLoading.value)
+                        withTimeout(5_000) { chat.historyQueryState.first { it == QueryState.Success } }
                         assertEquals(2, server.historyRequests)
                     } finally {
                         visible.cancelAndJoin()
@@ -242,7 +244,7 @@ class RealtimeRecoveryInstrumentedTest {
                     if (preExpiryHistory) {
                         // Finish a snapshot captured before expiry only after recovery has reconnected.
                         server.releaseOlderHistory.countDown()
-                        withTimeout(5_000) { requireNotNull(olderChat).isLoading.first { !it } }
+                        withTimeout(5_000) { requireNotNull(olderChat).historyQueryState.first { it != QueryState.Loading } }
                         assertTrue(events.messageDao.observeMessages("stream", "inactive").first().isEmpty())
                         assertTrue(events.isConversationStale("stream", "inactive"))
                         server.failInactive.set(false)
@@ -252,7 +254,7 @@ class RealtimeRecoveryInstrumentedTest {
                         }
                         try {
                             withTimeout(5_000) {
-                                while (chat.isLoading.value || events.isConversationStale("stream", "inactive")) delay(20)
+                                while (chat.historyQueryState.value == QueryState.Loading || events.isConversationStale("stream", "inactive")) delay(20)
                             }
                             assertEquals(listOf("fresh-inactive"), events.messageDao.observeMessages("stream", "inactive").first().map { it.uuid })
                             assertEquals(2, server.inactiveHistories.get())
@@ -267,7 +269,7 @@ class RealtimeRecoveryInstrumentedTest {
                         }
                         suspend fun awaitInactiveAttempt(attempt: Int) {
                             withTimeout(5_000) {
-                                while (server.inactiveHistories.get() < attempt || chat.isLoading.value) delay(20)
+                                while (server.inactiveHistories.get() < attempt || chat.historyQueryState.value == QueryState.Loading) delay(20)
                             }
                         }
                         try {

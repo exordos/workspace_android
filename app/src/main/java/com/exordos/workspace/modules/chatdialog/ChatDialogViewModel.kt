@@ -19,6 +19,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.exordos.workspace.data.WorkspaceDateTime
+import com.exordos.workspace.modules.chooseserver.QueryState
 import com.exordos.workspace.modules.encryptedchat.*
 import com.exordos.workspace.modules.streaminfo.ProtectedCallStarter
 import com.exordos.workspace.modules.streaminfo.currentProtectedStreamContext
@@ -370,8 +371,8 @@ class ChatDialogViewModel(
 
     var user: UserUIO? = null
 
-    private val _isLoading = MutableStateFlow(firstUnreadMessageUuid != null)
-    val isLoading: StateFlow<Boolean> = _isLoading
+    private val _historyQueryState = MutableStateFlow<QueryState>(QueryState.Loading)
+    val historyQueryState: StateFlow<QueryState> = _historyQueryState
     private val conversationOwner = Any()
     private var historyLoadJob: Job? = null
 
@@ -387,16 +388,19 @@ class ChatDialogViewModel(
         historyLoadJob = null
     }
 
-    private fun loadHistoryIfNeeded() {
+    fun retryHistoryLoad() {
+        loadHistoryIfNeeded(force = true)
+    }
+
+    private fun loadHistoryIfNeeded(force: Boolean = false) {
         if (historyLoadJob?.isActive == true) return
         historyLoadJob = viewModelScope.launch {
             val cached = topicMessages.first()
             val missingAnchor = firstUnreadMessageUuid != null && cached.none { it.uuid == firstUnreadMessageUuid }
-            if (missingAnchor || repo.isConversationStale(chatId, topicUuid) || cached.isEmpty()) {
-                _isLoading.value = true
+            if (force || missingAnchor || repo.isConversationStale(chatId, topicUuid) || cached.isEmpty()) {
                 loadLatestMessages()
             } else {
-                _isLoading.value = false
+                _historyQueryState.value = QueryState.Success
             }
         }
     }
@@ -775,7 +779,6 @@ class ChatDialogViewModel(
                     selectedMessages().filter(unavailable).forEach { messageSelection.removeMessage(it.uuid) }
                 }
         }
-        _isLoading.value = true
         loadHistoryIfNeeded()
         viewModelScope.launch {
             val draft = drafts.value.firstOrNull { it.streamUuid == chatId && it.topicUuid == topicUuid }
@@ -786,16 +789,22 @@ class ChatDialogViewModel(
     }
 
     suspend fun loadLatestMessages() {
-        try {
-            val response = repo.loadConversationPage(chatId, topicUuid)
-            if (response is ApiResult.Success && firstUnreadMessageUuid == null) {
-                val lastMessage = response.value.maxWithOrNull(
-                    compareBy<MessageUIO> { WorkspaceDateTime.parse(it.createdAt) }.thenBy { it.uuid }
-                )
-                if (lastMessage != null) markMessagesReadUpTo(lastMessage.uuid)
+        _historyQueryState.value = QueryState.Loading
+        _historyQueryState.value = when (val response = repo.loadConversationPage(chatId, topicUuid)) {
+            is ApiResult.Error -> {
+                // A reconnect or a stream removal can supersede an in-flight response.
+                if (response.error.code == "HISTORY_RESPONSE_OBSOLETE") QueryState.Idle
+                else QueryState.Error(response.error.message)
             }
-        } finally {
-            _isLoading.value = false
+            is ApiResult.Success -> {
+                if (firstUnreadMessageUuid == null) {
+                    val lastMessage = response.value.maxWithOrNull(
+                        compareBy<MessageUIO> { WorkspaceDateTime.parse(it.createdAt) }.thenBy { it.uuid }
+                    )
+                    if (lastMessage != null) markMessagesReadUpTo(lastMessage.uuid)
+                }
+                QueryState.Success
+            }
         }
     }
 

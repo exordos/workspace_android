@@ -14,10 +14,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.LocalRippleConfiguration
 import androidx.compose.material3.Text
@@ -31,6 +33,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -40,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
+import com.exordos.workspace.R
 import kotlinx.coroutines.launch
 import com.exordos.workspace.data.WorkspaceDateTime
 import com.exordos.workspace.data.remote.dto.parseCanonicalUuid
@@ -72,6 +76,7 @@ internal fun ChatWithTopics(
     onRecipientSelected: ((StreamUIO, String, String) -> Unit)?,
 ) {
     val streamsQueryState by chatViewModel.streamsQueryState.collectAsStateWithLifecycle()
+    val additionalQueryState by chatViewModel.additionalQueryState.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     when (streamsQueryState) {
         QueryState.Loading -> {
@@ -90,51 +95,98 @@ internal fun ChatWithTopics(
             val unreadFirst by chatViewModel.userViewModel.streamsOrderIsUnreadFirst.collectAsStateWithLifecycle()
             val byUuid = remember(streams) { streams.associateBy { it.uuid } }
             val keys = remember(folderIds) { folderIds.ifEmpty { listOf(null) } }
-            Box(Modifier.fillMaxSize()) {
-                FolderPages(pages, keys, enabled) { index ->
-                    val folder = folders.getOrNull(index)
-                    val folderStreams = if (folder == null || folder.uuid == ALL_CHATS_FOLDER_UUID) {
-                        streams
-                    } else {
-                        val items by remember(chatViewModel, folder.uuid) {
-                            chatViewModel.observeFolderItems(folder.uuid)
-                        }.collectAsStateWithLifecycle(initialValue = null)
-                        remember(items, byUuid) { items?.mapNotNull { byUuid[it.streamUuid] } }
-                            ?: return@FolderPages
-                    }
-                    val visible = remember(folderStreams, searchQuery, lastMessages, unreadFirst, onRecipientSelected != null) {
-                        val matching = folderStreams.filter { stream ->
-                            (onRecipientSelected == null || (!stream.isArchived && parseCanonicalUuid(stream.uuid) != null)) &&
-                                (searchQuery.isBlank() || stream.name.contains(searchQuery, ignoreCase = true))
+            Box(
+                contentAlignment = Alignment.BottomStart,
+                modifier = Modifier
+                    .fillMaxSize()
+            ) {
+                Box(Modifier.fillMaxSize()) {
+                    FolderPages(pages, keys, enabled) { index ->
+                        val folder = folders.getOrNull(index)
+                        val folderStreams =
+                            if (folder == null || folder.uuid == ALL_CHATS_FOLDER_UUID) {
+                                streams
+                            } else {
+                                val items by remember(chatViewModel, folder.uuid) {
+                                    chatViewModel.observeFolderItems(folder.uuid)
+                                }.collectAsStateWithLifecycle(initialValue = null)
+                                remember(
+                                    items,
+                                    byUuid
+                                ) { items?.mapNotNull { byUuid[it.streamUuid] } }
+                                    ?: return@FolderPages
+                            }
+                        val visible = remember(
+                            folderStreams,
+                            searchQuery,
+                            lastMessages,
+                            unreadFirst,
+                            onRecipientSelected != null
+                        ) {
+                            val matching = folderStreams.filter { stream ->
+                                (onRecipientSelected == null || (!stream.isArchived && parseCanonicalUuid(
+                                    stream.uuid
+                                ) != null)) &&
+                                        (searchQuery.isBlank() || stream.name.contains(
+                                            searchQuery,
+                                            ignoreCase = true
+                                        ))
+                            }
+                            if (unreadFirst) matching.sortedForInbox(lastMessages) else matching.sortedByActivity(
+                                lastMessages
+                            )
                         }
-                        if (unreadFirst) matching.sortedForInbox(lastMessages) else matching.sortedByActivity(lastMessages)
-                    }
-                    if (visible.isEmpty()) {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Text("Список каналов пуст")
-                        }
-                    } else {
-                        LazyColumn(Modifier.fillMaxSize()) {
-                            items(visible) { stream ->
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    ChatChannel(
-                                        stream, chatViewModel, showDetail, folder, selectedStream,
-                                        onChatNumberToAddChange = chatViewModel::onChatToAddChange,
-                                        enabled = enabled, selectingRecipient = onRecipientSelected != null,
-                                        onClick = {
-                                            scope.launch {
-                                                onShowDetailChange(true)
-                                                chatViewModel.updateSelectedChat(stream)
-                                            }
-                                        },
-                                    )
+                        if (visible.isEmpty()) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Text("Список каналов пуст")
+                            }
+                        } else {
+                            LazyColumn(Modifier.fillMaxSize()) {
+                                items(visible) { stream ->
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        ChatChannel(
+                                            stream,
+                                            chatViewModel,
+                                            showDetail,
+                                            folder,
+                                            selectedStream,
+                                            onChatNumberToAddChange = chatViewModel::onChatToAddChange,
+                                            enabled = enabled,
+                                            selectingRecipient = onRecipientSelected != null,
+                                            onClick = {
+                                                scope.launch {
+                                                    onShowDetailChange(true)
+                                                    chatViewModel.updateSelectedChat(stream)
+                                                }
+                                            },
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
+                    ChatTopicsPanel(
+                        chatViewModel,
+                        navController,
+                        showDetail,
+                        onShowDetailChange,
+                        selectedStream,
+                        lastMessages,
+                        enabled,
+                        onRecipientSelected
+                    )
                 }
-                ChatTopicsPanel(chatViewModel, navController, showDetail, onShowDetailChange, selectedStream, lastMessages,
-                    enabled, onRecipientSelected)
+                if (additionalQueryState == QueryState.Loading) {
+                    AnimatedGif(
+                        Modifier
+                            .padding(12.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(LocalWorkspaceColorsPalette.current.messageBackground)
+                            .padding(12.dp)
+                            .size(40.dp),
+                        R.drawable.small_loader
+                    )
+                }
             }
         }
         else -> Unit

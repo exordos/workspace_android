@@ -1,5 +1,6 @@
 package com.exordos.workspace.modules.home
 
+import android.widget.Toast
 import com.exordos.workspace.modules.homeinbounds.hasInboxUnread
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -20,16 +21,22 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.res.painterResource
@@ -42,11 +49,13 @@ import com.airbnb.lottie.model.content.RectangleShape
 import kotlinx.coroutines.launch
 import com.exordos.workspace.ChatFlow
 import com.exordos.workspace.HomeFlow
+import com.exordos.workspace.LoginFlow
 import com.exordos.workspace.R
 import com.exordos.workspace.modules.chooseserver.QueryState
 import com.exordos.workspace.modules.profile.ProfileScreenContent
 import com.exordos.workspace.ui.AnimatedGif
 import com.exordos.workspace.ui.FullScreenError
+import com.exordos.workspace.ui.RetrySnackbarHost
 import com.exordos.workspace.ui.theme.InterFontFamily
 import com.exordos.workspace.ui.theme.LocalWorkspaceColorsPalette
 
@@ -70,10 +79,29 @@ fun HomeScreenContent(
     navController: NavHostController
 ) {
     val streamsQueryState by viewModel.streamsQueryState.collectAsStateWithLifecycle()
+    val additionalQueryState by viewModel.additionalQueryState.collectAsStateWithLifecycle()
     val streams by viewModel.streams.collectAsState()
     val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(additionalQueryState) {
+        when (val current = additionalQueryState) {
+            is QueryState.Error -> {
+                val result = snackbarHostState.showSnackbar(
+                    message = "Не удалось загрузить данные",
+                    actionLabel = "Повторить",
+                    duration = SnackbarDuration.Indefinite,
+                )
+                if (result == SnackbarResult.ActionPerformed) {
+                    viewModel.eventsRepo.value?.loadServerSettings()
+                }
+            }
+            else -> Unit
+        }
+    }
 
     Scaffold(
+        snackbarHost = { RetrySnackbarHost(snackbarHostState) },
         topBar = {
             CenterAlignedTopAppBar(
                 title = {
@@ -114,23 +142,46 @@ fun HomeScreenContent(
             }
 
             QueryState.Success -> {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                Box(
+                    contentAlignment = Alignment.BottomStart,
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(innerPadding)
-                        .padding(horizontal = 12.dp)
                 ) {
-                    val streamsUnreadCount = streams.filter { it.hasInboxUnread }.sumOf { it.activeUnreadCount }
-                    val streamsUnreadCountString = if (streamsUnreadCount > 0) "$streamsUnreadCount" else null
-                    HomeMenuElement("Входящие", R.drawable.ic_home_inbounds, streamsUnreadCountString) {
-                        navController.navigate(HomeFlow.HomeInbounds)
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(innerPadding)
+                            .padding(horizontal = 12.dp)
+                    ) {
+                        val streamsUnreadCount =
+                            streams.filter { it.hasInboxUnread }.sumOf { it.activeUnreadCount }
+                        val streamsUnreadCountString =
+                            if (streamsUnreadCount > 0) "$streamsUnreadCount" else null
+                        HomeMenuElement(
+                            "Входящие",
+                            R.drawable.ic_home_inbounds,
+                            streamsUnreadCountString
+                        ) {
+                            navController.navigate(HomeFlow.HomeInbounds)
+                        }
+                        HomeMenuElement("Упоминания", R.drawable.ic_home_mentions) {
+                            navController.navigate(HomeFlow.HomeMentions)
+                        }
+                        HomeMenuElement("Черновики", R.drawable.ic_home_drafts) {
+                            navController.navigate(HomeFlow.HomeDrafts)
+                        }
                     }
-                    HomeMenuElement("Упоминания", R.drawable.ic_home_mentions) {
-                        navController.navigate(HomeFlow.HomeMentions)
-                    }
-                    HomeMenuElement("Черновики", R.drawable.ic_home_drafts) {
-                        navController.navigate(HomeFlow.HomeDrafts)
+                    if (additionalQueryState == QueryState.Loading) {
+                        AnimatedGif(
+                            Modifier
+                                .padding(12.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(LocalWorkspaceColorsPalette.current.messageBackground)
+                                .padding(12.dp)
+                                .size(40.dp),
+                            R.drawable.small_loader
+                        )
                     }
                 }
             }
