@@ -56,8 +56,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.OutlinedTextFieldDefaults.contentPadding
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -121,6 +122,7 @@ import net.fellbaum.jemoji.EmojiManager
 import com.exordos.workspace.ChatFlow
 import com.exordos.workspace.LocalBottomBarVisible
 import com.exordos.workspace.data.uio.MessageUIO
+import com.exordos.workspace.modules.chooseserver.QueryState
 import com.exordos.workspace.modules.encryptedchat.EncryptedChatPresentation
 import com.exordos.workspace.modules.encryptedchat.EncryptedChatRequestStatus
 import com.exordos.workspace.modules.encryptedchat.EncryptedChatServiceMessage
@@ -131,6 +133,8 @@ import com.exordos.workspace.modules.encryptedchat.EncryptedChatBackground
 import com.exordos.workspace.modules.encryptedchat.EncryptedChatLock
 import com.exordos.workspace.modules.encryptedchat.EncryptedChatLinkColor
 import com.exordos.workspace.ui.AnimatedGif
+import com.exordos.workspace.ui.FullScreenError
+import com.exordos.workspace.ui.RetrySnackbarHost
 import com.exordos.workspace.ui.theme.InterFontFamily
 import com.exordos.workspace.ui.theme.LocalWorkspaceColorsPalette
 
@@ -152,10 +156,12 @@ fun ChatDialogScreen(
             emptyMap(), viewModel.chatId, stream?.encryption == true, viewer?.uuid, encryptedChatState)
     }
     val messages = history.orderedMessages
+    val hasMessages = !messages.isNullOrEmpty()
     val streamBindings by viewModel.streamBindings.collectAsStateWithLifecycle()
     val users by viewModel.users.collectAsStateWithLifecycle()
     val quotedMessages by viewModel.quotedMessages.collectAsState()
-    val isLoading by viewModel.isLoading.collectAsState()
+    val historyQueryState by viewModel.historyQueryState.collectAsStateWithLifecycle()
+    val isLoading = historyQueryState == QueryState.Loading
     val selectedMessageUuids by viewModel.selectedMessageUuids.collectAsStateWithLifecycle()
     val selectionMode by viewModel.isSelectionMode.collectAsStateWithLifecycle()
     val canDeleteSelected by viewModel.canDeleteSelectedMessages.collectAsStateWithLifecycle()
@@ -173,6 +179,20 @@ fun ChatDialogScreen(
     BackHandler(enabled = selectionMode) { viewModel.clearMessageSelection() }
     val actionError by viewModel.actionError.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(viewModel, historyQueryState, hasMessages) {
+        if (hasMessages && historyQueryState is QueryState.Error) {
+            val result = snackbarHostState.showSnackbar(
+                message = "Не удалось загрузить сообщения",
+                actionLabel = "Повторить",
+                withDismissAction = true,
+                duration = SnackbarDuration.Long,
+            )
+            if (result == SnackbarResult.ActionPerformed) {
+                viewModel.retryHistoryLoad()
+            }
+        }
+    }
 
     MessageActionErrorEffect(actionError, snackbarHostState, viewModel::clearActionError)
     val listState = rememberLazyListState()
@@ -330,7 +350,7 @@ fun ChatDialogScreen(
             }
     }
 
-    LaunchedEffect(listState,messages) {
+    LaunchedEffect(listState, messages, isLoading) {
         snapshotFlow {
             listState.firstVisibleItemIndex to listState.layoutInfo.totalItemsCount
         }
@@ -347,7 +367,7 @@ fun ChatDialogScreen(
         Scaffold(
             modifier = Modifier.imePadding()
                 .then(if (forwardingMessages != null) Modifier.clearAndSetSemantics {} else Modifier),
-            snackbarHost = { SnackbarHost(snackbarHostState) },
+            snackbarHost = { RetrySnackbarHost(snackbarHostState) },
             bottomBar = {
                 if (selectionMode) {
                     MessageSelectionBar(
@@ -533,20 +553,15 @@ fun ChatDialogScreen(
                     .consumeWindowInsets(innerPadding),
                 contentAlignment = Alignment.Center
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(if (stream?.encryption == true) EncryptedChatBackground else LocalWorkspaceColorsPalette.current.background)
-                ) {
-                    if (isLoading) {
-                        Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            AnimatedGif(Modifier.size(80.dp))
-                        }
-                    } else {
-                        if (messages?.isEmpty() ?: true) {
+                when {
+                    !hasMessages && isLoading -> {
+                        AnimatedGif(Modifier.size(80.dp).testTag("chat-history-full-loader"))
+                    }
+                    !hasMessages && historyQueryState is QueryState.Error -> {
+                        FullScreenError(viewModel::retryHistoryLoad)
+                    }
+                    else -> Column(Modifier.fillMaxSize()) {
+                        if (messages.isNullOrEmpty()) {
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
@@ -566,41 +581,55 @@ fun ChatDialogScreen(
                                 )
                             }
                         } else {
-                            LazyColumn(
-                                state = listState,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxWidth()
-                                    .padding(start = if (selectionMode) 0.dp else 16.dp, top = 0.dp, end = 16.dp, bottom = 8.dp),
-                                verticalArrangement = Arrangement.spacedBy(
-                                    space = 8.dp,
-                                    alignment = if (stream?.encryption == true) Alignment.Top else Alignment.Bottom
-                                )
-                            ) {
-                                items(items = messages, key = { it.uuid }) { item ->
-                                    if (stream?.encryption == true && item.uuid == history.firstMessageUuid) {
-                                        EncryptedChatIntroduction(
-                                            encryptedChatState.canRotate, encryptedChatState,
-                                            history.showInitialKeyRequest,
-                                            viewModel::requestEncryptionKey,
+                            Box(Modifier.weight(1f).fillMaxWidth()) {
+                                LazyColumn(
+                                    state = listState,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(start = if (selectionMode) 0.dp else 16.dp, top = 0.dp, end = 16.dp, bottom = 8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(
+                                        space = 8.dp,
+                                        alignment = if (stream?.encryption == true) Alignment.Top else Alignment.Bottom
+                                    )
+                                ) {
+                                    items(items = messages, key = { it.uuid }) { item ->
+                                        if (stream?.encryption == true && item.uuid == history.firstMessageUuid) {
+                                            EncryptedChatIntroduction(
+                                                encryptedChatState.canRotate, encryptedChatState,
+                                                history.showInitialKeyRequest,
+                                                viewModel::requestEncryptionKey,
+                                            )
+                                        }
+                                        ChatMessage(
+                                            item,
+                                            viewModel,
+                                            navController,
+                                            history,
+                                            {
+                                                if (viewModel.shouldScrollToBottom) {
+                                                    scope.launch {
+                                                        listState.scrollToItem(messages.lastIndex)
+                                                    }
+                                                }
+                                            },
+                                            onForwardMessage = { message ->
+                                                forwardingSelection = false
+                                                forwardingMessages = listOf(message.copy(payload = message.payload.copy()))
+                                            },
                                         )
                                     }
-                                    ChatMessage(
-                                        item,
-                                        viewModel,
-                                        navController,
-                                        history,
-                                        {
-                                            if (viewModel.shouldScrollToBottom) {
-                                                scope.launch {
-                                                    listState.scrollToItem(messages.lastIndex)
-                                                }
-                                            }
-                                        },
-                                        onForwardMessage = { message ->
-                                            forwardingSelection = false
-                                            forwardingMessages = listOf(message.copy(payload = message.payload.copy()))
-                                        },
+                                }
+                                if (isLoading) {
+                                    AnimatedGif(
+                                        Modifier
+                                            .align(Alignment.BottomStart)
+                                            .padding(12.dp)
+                                            .testTag("chat-history-small-loader")
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(LocalWorkspaceColorsPalette.current.messageBackground)
+                                            .padding(12.dp)
+                                            .size(40.dp),
+                                        R.drawable.small_loader,
                                     )
                                 }
                             }
