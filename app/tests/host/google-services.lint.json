@@ -1,0 +1,22 @@
+{
+  "project_info": {
+    "project_number": "000000000001",
+    "project_id": "cassi-lint-fixture"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:000000000001:android:0000000000000000",
+        "android_client_info": {
+          "package_name": "com.exordos.workspace"
+        }
+      },
+      "api_key": [
+        {
+          "current_key": "A00000000000000000000000000000000000000"
+        }
+      ]
+    }
+  ],
+  "configuration_version": "1"
+}

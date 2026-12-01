@@ -769,8 +769,9 @@ internal fun ChatMessage(
                     ?: uuid.takeIf { it.isNotBlank() }?.let { "#${it.take(8)}" } ?: member
                 val requestUuid = payload.requestMessageUuid?.let(::parseCanonicalUuid)
                     ?.takeIf { payload.kind == "key_grant" || payload.kind == "key_reject" }
-                val projectId = viewModel.userViewModel.selectedServer.value?.projectUuid
                 val request = requestUuid?.let { reference ->
+                    val selectedServer by viewModel.userViewModel.selectedServer.collectAsStateWithLifecycle()
+                    val projectId = selectedServer?.projectUuid
                     val local = history.keyRequestsByUuid[reference]?.takeIf { it.matchesKeyResponse(item, projectId) }
                     if (local != null) local else {
                         val states by viewModel.keyRequestStates.collectAsStateWithLifecycle()

@@ -43,6 +43,9 @@ or placeholder values that violate these formats fail before packaging, with no
 configuration values in the error.
 Debug builds can still use a maintainer-provided synthetic configuration for
 isolated UI tests; it does not establish Firebase registration or push delivery.
+GitHub Actions runs `:app:lintExordosRelease` with the synthetic configuration
+in `app/tests/host/google-services.lint.json`. Use the real Android client
+configuration when building a release artifact.
 
 Before publication, verify that the correctly configured app obtains an FCM
 registration token on a dedicated device and receives a test notification.

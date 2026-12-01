@@ -1,0 +1,26 @@
+name: Android release lint
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+jobs:
+  release-lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-java@v6.1.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v6.4.1
+        with:
+          gradle-version: '9.2.1'
+      - name: Run release lint with synthetic Firebase configuration
+        run: |
+          cp app/tests/host/google-services.lint.json app/google-services.json
+          gradle --no-daemon :app:lintExordosRelease
