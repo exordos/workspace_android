@@ -198,6 +198,16 @@ the client rejects HTTPS-to-HTTP redirects. `modules/share/WorkspaceShare.kt` bu
 contact and channel links from the exact origin and UUID. These are web links;
 the manifest's launcher does not declare a general VIEW handler.
 
+Channel pictures use the stream snapshot's optional `avatar` URN. The Room
+migration adds the nullable reference to the existing messenger cache. The app
+accepts these references for channels, including Zulip channels.
+
+For channel pictures, the authenticated avatar loader disables its memory and
+disk caches so subsequent loads are authorized by stream membership. The stream
+realtime snapshot drives the list, conversation header, and channel information.
+Pictures in protected channels are available regardless of the chat key and the
+lock remains visible.
+
 Android shares enter through the launcher’s `SEND` and `SEND_MULTIPLE` filters.
 The receive flow waits for a verified Workspace account. Its destination picker
 uses the messenger catalog, including its folder tabs, swipe state, chat rows

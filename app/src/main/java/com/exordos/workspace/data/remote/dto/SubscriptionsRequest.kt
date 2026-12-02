@@ -44,4 +44,6 @@ data class Stream(
     val description: String = "",
     @SerialName("invite_only") val inviteOnly: Boolean = false,
     val announce: Boolean = false,
+    val avatar: String? = null,
+    @SerialName("provider_identity") val providerIdentity: String? = null,
 )

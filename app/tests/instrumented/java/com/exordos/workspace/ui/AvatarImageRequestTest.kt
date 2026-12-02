@@ -107,6 +107,39 @@ class AvatarImageRequestTest {
         assertTrue(cover.httpHeaders.asMap().isEmpty())
     }
 
+    @Test fun memberScopedPicturesUseTheWorkspaceOriginAndNeverReuseCachedBytes() = runBlocking {
+        AvatarServer().use { workspace ->
+            val urn = "urn:image:00000000-0000-4000-8000-000000000057"
+            val loader = createAvatarImageLoader(context)
+            try {
+                assertNull(avatarImageRequest(context, urn, workspace.url, emptyList(), memberOnly = true))
+                assertNull(avatarImageRequest(context, "urn:url:https://example.invalid/photo.png",
+                    workspace.url, credentials, memberOnly = true))
+                val request = requireNotNull(avatarImageRequest(context, urn, workspace.url, credentials, memberOnly = true))
+                assertEquals(CachePolicy.DISABLED, request.memoryCachePolicy)
+                assertEquals(CachePolicy.DISABLED, request.diskCachePolicy)
+                assertTrue(loader.execute(request) is SuccessResult)
+                assertTrue(loader.execute(request) is SuccessResult)
+                assertEquals(listOf(credentials.first().value, credentials.first().value),
+                    workspace.requests.map { it.authorization })
+            } finally { loader.shutdown() }
+        }
+    }
+
+    @Test fun memberScopedPicturesRejectNonCanonicalReferencesBeforeCreatingARequest() {
+        val origin = "https://workspace.invalid"
+        val references = listOf(
+            "urn:image:example.png",
+            "urn:image:00000000-0000-4000-8000-000000000057?name=example.png",
+            "urn:url:https://example.invalid/avatar.png",
+            "urn:url:file:///example.png",
+            "urn:url:data:text/html,example",
+        )
+        references.forEach { reference ->
+            assertNull(reference, avatarImageRequest(context, reference, origin, credentials, memberOnly = true))
+        }
+    }
+
     @Test fun avatarComposableUsesUnauthenticatedExternalRequest() {
         AvatarServer().use { external ->
             compose.setContent {

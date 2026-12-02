@@ -1,5 +1,6 @@
 package com.exordos.workspace.data.uio
 
+import com.exordos.workspace.data.UrnParser
 import com.exordos.workspace.data.remote.dto.UserResponseData
 import com.exordos.workspace.data.remote.dto.Stream
 import com.exordos.workspace.data.remote.dto.TopicsResponseData
@@ -48,6 +49,9 @@ fun Stream.toUio(): StreamUIO = StreamUIO(
     description = description,
     inviteOnly = inviteOnly,
     announce = announce,
+    avatar = if (!isPrivate && directUserUuid == null && providerIdentity?.startsWith("dm:") != true) {
+        UrnParser.canonicalStreamAvatar(avatar)
+    } else null,
 )
 
 fun TopicsResponseData.toUio(): TopicUIO = TopicUIO(

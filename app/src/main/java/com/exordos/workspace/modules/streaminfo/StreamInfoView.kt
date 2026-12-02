@@ -84,7 +84,7 @@ fun StreamInfoView(
     val streamBindings by viewModel.streamBindings.collectAsStateWithLifecycle()
     val users by viewModel.users.collectAsStateWithLifecycle()
     val selectedServer by viewModel.client.requireUserViewModel().selectedServer.collectAsStateWithLifecycle()
-    val server = selectedServer?.takeIf { it.id == viewModel.repo.serverId }
+    val server = selectedServer?.takeIf(viewModel.repo::matchesServerConfiguration)
     val baseUrl = server?.baseUrl.orEmpty()
     val authHeaders = viewModel.client.authHeaders(viewModel.repo.serverId)
     val context = LocalContext.current
@@ -127,6 +127,10 @@ fun StreamInfoView(
                     subtitle,
                     onBack = { navController.popBackStack() },
                     accent = accent,
+                    avatarUrn = current.avatar,
+                    baseUrl = baseUrl,
+                    authHeaders = authHeaders,
+                    memberOnly = true,
                 )
             }
             item {

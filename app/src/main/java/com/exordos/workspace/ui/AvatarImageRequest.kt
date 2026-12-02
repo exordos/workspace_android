@@ -6,6 +6,7 @@ import coil3.SingletonImageLoader
 import coil3.network.NetworkHeaders
 import coil3.network.httpHeaders
 import coil3.network.ktor3.KtorNetworkFetcherFactory
+import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import com.exordos.workspace.data.remote.workspaceHttpClient
 import io.ktor.client.plugins.api.SendingRequest
@@ -56,9 +57,13 @@ internal fun avatarImageRequest(
     baseUrl: String,
     authHeaders: List<AuthHeader>,
     gravatarSizePx: Int? = null,
+    memberOnly: Boolean = false,
 ): ImageRequest? {
-    val url = UrnParser.parseUrl(avatarUrn, baseUrl) ?: return null
-    val namespace = UrnParser.namespace(avatarUrn)
+    val reference = if (memberOnly) UrnParser.canonicalStreamAvatar(avatarUrn) ?: return null else avatarUrn
+    val url = UrnParser.parseUrl(reference, baseUrl) ?: return null
+    val namespace = UrnParser.namespace(reference)
+    val workspaceImage = namespace == "image" && isWorkspaceImageOrigin(baseUrl, url)
+    if (memberOnly && (!workspaceImage || authHeaders.isEmpty())) return null
     val imageUrl = if (namespace == "gravatar" && gravatarSizePx != null) {
         "$url&s=${gravatarSizePx.coerceIn(1, 2048)}"
     } else {
@@ -67,7 +72,11 @@ internal fun avatarImageRequest(
     return ImageRequest.Builder(context)
         .data(imageUrl)
         .apply {
-            if (namespace == "image" && isWorkspaceImageOrigin(baseUrl, imageUrl)) {
+            if (memberOnly) {
+                memoryCachePolicy(CachePolicy.DISABLED)
+                diskCachePolicy(CachePolicy.DISABLED)
+            }
+            if (workspaceImage) {
                 httpHeaders(NetworkHeaders.Builder().apply {
                     authHeaders.forEach { set(it.title, it.value) }
                 }.build())

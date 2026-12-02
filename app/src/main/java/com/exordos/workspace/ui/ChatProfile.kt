@@ -24,6 +24,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
@@ -95,14 +99,16 @@ internal fun ChatProfileHero(
     avatarUrn: String? = null,
     baseUrl: String = "",
     authHeaders: List<AuthHeader> = emptyList(),
+    memberOnly: Boolean = false,
 ) {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
     val coverWidthPx = with(LocalDensity.current) { configuration.screenWidthDp.dp.roundToPx() }
     val photo = avatarImageRequest(context, avatarUrn, baseUrl, authHeaders,
-        gravatarSizePx = coverWidthPx.coerceIn(80, 1280))
+        gravatarSizePx = coverWidthPx.coerceIn(80, 1280), memberOnly = memberOnly)
+    var photoFailed by remember(photo?.data, authHeaders.takeIf { memberOnly }) { mutableStateOf(false) }
     val windowHeight = configuration.screenHeightDp.dp
-    val coverHeight = if (photo == null) {
+    val coverHeight = if (photo == null || photoFailed) {
         (windowHeight * 0.36f).coerceIn(210.dp, 280.dp)
     } else {
         (windowHeight * 0.51f).coerceIn(248.dp, 406.dp)
@@ -114,7 +120,7 @@ internal fun ChatProfileHero(
         Box(
             Modifier.matchParentSize().background(Brush.linearGradient(listOf(coverTint, coverDark)))
         )
-        if (photo == null) {
+        if (photo == null || photoFailed) {
             Text(
                 name.trim().firstOrNull()?.uppercase().orEmpty(),
                 modifier = Modifier.align(Alignment.Center).padding(bottom = 36.dp)
@@ -129,6 +135,7 @@ internal fun ChatProfileHero(
             AsyncImage(
                 model = photo,
                 imageLoader = avatarImageLoader(context),
+                onError = { if (memberOnly) photoFailed = true },
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 alignment = Alignment.TopCenter,
