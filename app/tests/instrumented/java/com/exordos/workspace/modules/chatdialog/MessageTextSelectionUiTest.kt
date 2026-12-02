@@ -17,11 +17,16 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotDisplayed
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipe
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewModelScope
@@ -42,10 +47,14 @@ import com.exordos.workspace.fixtures.LoopbackWorkspaceServer
 import com.exordos.workspace.fixtures.WorkspaceTestAccount
 import com.exordos.workspace.ui.EnhancedMarkdown
 import com.exordos.workspace.ui.theme.WokspaceTheme
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.hamcrest.Description
 import org.hamcrest.Matcher
 import org.hamcrest.Matchers.allOf
@@ -156,6 +165,113 @@ class MessageTextSelectionUiTest {
         compose.onNodeWithTag("message-selection-bar").assertDoesNotExist()
     }
 
+    @Test fun swipeDuringMessageSelectionDoesNotQuote() = runBlocking {
+        showChat(own = true, content = SWIPE_TEXT)
+        compose.onNodeWithTag("message-bubble-$MESSAGE", useUnmergedTree = true).performTouchInput {
+            longClick(Offset(20f, 12f))
+        }
+        compose.onNodeWithTag("select-message-action").performClick()
+        compose.onNodeWithTag("select-message-$MESSAGE").performTouchInput {
+            swipe(center, center - Offset(72f * density, 0f))
+        }
+        compose.runOnIdle { assertEquals(null, chat.currentQuotedMessage.value) }
+    }
+
+    @Test fun swipeMovesTheBodyWithTheFingerAndSendsAReplyToThatMessage() = runBlocking {
+        val sent = AtomicReference<String>()
+        showChat(own = false, content = SWIPE_TEXT, onSend = sent::set)
+        val input = compose.onNodeWithTag("message-composer-input")
+        input.performTextInput("CASSI reply")
+        val row = compose.onNodeWithTag("chat-message-$MESSAGE")
+        val bubble = compose.onNodeWithTag("message-bubble-$MESSAGE", useUnmergedTree = true)
+        val initialBounds = bubble.fetchSemanticsNode().boundsInRoot
+        val origin = initialBounds.center - row.fetchSemanticsNode().boundsInRoot.topLeft
+        val density = context.resources.displayMetrics.density
+
+        compose.mainClock.autoAdvance = false
+        try {
+            row.performTouchInput {
+                down(origin)
+                moveBy(Offset(-26f * density, 0f))
+            }
+            compose.mainClock.advanceTimeByFrame()
+            assertEquals(initialBounds.right - 26f * density, bubble.fetchSemanticsNode().boundsInRoot.right, 2f)
+            row.performTouchInput { moveBy(Offset(-44f * density, 0f)) }
+            compose.mainClock.advanceTimeByFrame()
+            assertEquals(initialBounds.right - 70f * density, bubble.fetchSemanticsNode().boundsInRoot.right, 2f)
+            row.performTouchInput { moveBy(Offset(-35f * density, 0f)) }
+            compose.mainClock.advanceTimeByFrame()
+            assertEquals(initialBounds.right - 80f * density, bubble.fetchSemanticsNode().boundsInRoot.right, 2f)
+            compose.runOnIdle { assertEquals(null, chat.currentQuotedMessage.value) }
+            row.performTouchInput { up() }
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+        compose.runOnIdle { assertEquals(MESSAGE, chat.currentQuotedMessage.value?.message?.uuid) }
+        compose.onNodeWithText("Ответить").assertIsDisplayed()
+        assertEquals(initialBounds.right, bubble.fetchSemanticsNode().boundsInRoot.right, 2f)
+        input.assertTextContains("CASSI reply")
+        compose.onNodeWithTag("message-composer-send").performClick()
+        compose.waitUntil(5_000) { sent.get() != null }
+        val request = Json.parseToJsonElement(sent.get()).jsonObject
+        assertEquals(STREAM, request.getValue("stream_uuid").jsonPrimitive.content)
+        assertEquals(TOPIC, request.getValue("topic_uuid").jsonPrimitive.content)
+        val content = request.getValue("payload").jsonObject.getValue("content").jsonPrimitive.content
+        assertTrue(content.endsWith("](urn:quote:$MESSAGE)\n\nCASSI reply"))
+    }
+
+    @Test fun canceledReversedShortAndRightSwipesLeaveTheComposerAlone() = runBlocking {
+        showChat(own = true, content = SWIPE_TEXT)
+        val row = compose.onNodeWithTag("chat-message-$MESSAGE")
+        val bubble = compose.onNodeWithTag("message-bubble-$MESSAGE", useUnmergedTree = true)
+        val initialBounds = bubble.fetchSemanticsNode().boundsInRoot
+        val origin = initialBounds.center - row.fetchSemanticsNode().boundsInRoot.topLeft
+        val density = context.resources.displayMetrics.density
+
+        row.performTouchInput { swipe(origin, origin + Offset(70f * density, 0f)) }
+        compose.mainClock.autoAdvance = false
+        try {
+            row.performTouchInput {
+                down(origin)
+                moveBy(Offset(-72f * density, 0f))
+                cancel()
+            }
+            compose.mainClock.advanceTimeBy(32)
+            val settlingRight = bubble.fetchSemanticsNode().boundsInRoot.right
+            assertTrue("The canceled row must still be returning", settlingRight < initialBounds.right - 24f * density)
+            row.performTouchInput {
+                down(origin)
+                moveBy(Offset(-24f * density, 0f))
+                up()
+            }
+            compose.runOnIdle { assertEquals(null, chat.currentQuotedMessage.value) }
+            compose.mainClock.advanceTimeBy(250)
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+        row.performTouchInput {
+            down(origin)
+            moveBy(Offset(-72f * density, 0f))
+            moveBy(Offset(44f * density, 0f))
+            up()
+        }
+        compose.runOnIdle { assertEquals(null, chat.currentQuotedMessage.value) }
+        row.performTouchInput { swipe(origin, origin - Offset(72f * density, 0f)) }
+        compose.runOnIdle { assertEquals(MESSAGE, chat.currentQuotedMessage.value?.message?.uuid) }
+    }
+
+    @Test fun aVerticalDragFromTheMessageBodyScrollsHistoryWithoutReplying() = runBlocking {
+        showChat(own = false, content = SWIPE_TEXT, olderMessages = 20)
+        val row = compose.onNodeWithTag("chat-message-$MESSAGE")
+        val bubble = compose.onNodeWithTag("message-bubble-$MESSAGE", useUnmergedTree = true)
+        val initialBounds = bubble.fetchSemanticsNode().boundsInRoot
+        val origin = initialBounds.center - row.fetchSemanticsNode().boundsInRoot.topLeft
+        val density = context.resources.displayMetrics.density
+        row.performTouchInput { swipe(origin, origin + Offset(-12f * density, 100f * density), 360) }
+        row.assertIsNotDisplayed()
+        compose.runOnIdle { assertEquals(null, chat.currentQuotedMessage.value) }
+    }
+
     private fun selectAndCopy(text: String, word: String) {
         compose.runOnIdle { clipboard.clearPrimaryClip() }
         onView(body(text)).check { view, error ->
@@ -227,8 +343,20 @@ class MessageTextSelectionUiTest {
         }
     }
 
-    private suspend fun showChat(own: Boolean, content: String = "Начало **выделение** конец") {
-        server = LoopbackWorkspaceServer { LoopbackWorkspaceServer.Response("[]") }
+    private suspend fun showChat(
+        own: Boolean,
+        content: String = "Начало **выделение** конец",
+        olderMessages: Int = 0,
+        onSend: ((String) -> Unit)? = null,
+    ) {
+        server = LoopbackWorkspaceServer { request ->
+            if (request.method == "POST" && request.path == "/api/workspace/v1/messenger/messages/") {
+                onSend?.invoke(request.body)
+                LoopbackWorkspaceServer.Response("""{"uuid":"66666666-6666-4666-8666-666666666666","topic_uuid":"$TOPIC"}""")
+            } else {
+                LoopbackWorkspaceServer.Response("[]")
+            }
+        }
         account = WorkspaceTestAccount.create(server.url)
         val owner = UserUIO(username = "cassi", uuid = OWNER, status = "active", avatar = "")
         val author = if (own) owner else owner.copy(uuid = AUTHOR, username = "Other")
@@ -236,9 +364,18 @@ class MessageTextSelectionUiTest {
         account.repo.setInitialUsers(listOf(owner, author).distinctBy { it.uuid })
         account.repo.setInitialStreams(listOf(StreamUIO(STREAM, 0, 0, 0, TIME,
             "CASSI selection", false, 0, defaultTopicUuid = TOPIC, notificationMode = "all_messages")))
-        account.repo.addMessages(listOf(MessageUIO(MESSAGE, TIME, TIME,
+        val message = MessageUIO(MESSAGE, TIME, TIME,
             STREAM, TOPIC, author.uuid, author.uuid,
-            MessagePayloadUIO("markdown", content), own, emptyMap(), true)))
+            MessagePayloadUIO("markdown", content), own, emptyMap(), true)
+        val history = List(olderMessages) { index ->
+            val time = "2026-11-13T09:${index.toString().padStart(2, '0')}:00Z"
+            message.copy(
+                uuid = "77777777-7777-4777-8777-${index.toString().padStart(12, '0')}",
+                createdAt = time,
+                updatedAt = time,
+            )
+        }
+        account.repo.addMessages(history + message)
         chat = withContext(Dispatchers.Main) {
             ChatDialogViewModel(account.api, account.user, "CASSI selection", STREAM, "Topic", TOPIC,
                 false, account.events, null, AttachmentStorage(context, account.api))
@@ -260,5 +397,6 @@ class MessageTextSelectionUiTest {
         private const val TOPIC = "44444444-4444-4444-8444-444444444444"
         private const val MESSAGE = "55555555-5555-4555-8555-555555555555"
         private const val TIME = "2026-11-13T10:00:00Z"
+        private const val SWIPE_TEXT = "CASSI gesture test message with enough text to start the drag inside the message body."
     }
 }
