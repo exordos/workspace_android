@@ -147,6 +147,7 @@ fun ChatDialogScreen(
     val directUser by viewModel.directUser.collectAsStateWithLifecycle()
     val stream by viewModel.stream.collectAsStateWithLifecycle()
     val encryptedChatState by viewModel.encryptedChatState.collectAsStateWithLifecycle()
+    val canSend = stream?.encryption != true || encryptedChatState.sendingKeyUuid != null
     val protectedCallState by viewModel.protectedCallState.collectAsStateWithLifecycle()
     val streamTopicMessages by viewModel.streamTopicMessages.collectAsStateWithLifecycle()
     val viewer by viewModel.repo.currentUser.collectAsStateWithLifecycle()
@@ -605,7 +606,8 @@ fun ChatDialogScreen(
                                             viewModel,
                                             navController,
                                             history,
-                                            {
+                                            canReply = stream != null && canSend,
+                                            onImageLoad = {
                                                 if (viewModel.shouldScrollToBottom) {
                                                     scope.launch {
                                                         listState.scrollToItem(messages.lastIndex)
@@ -636,7 +638,7 @@ fun ChatDialogScreen(
                         }
                         if (!selectionMode) {
                             if (stream != null) {
-                                SendMessageView(viewModel, canSend = stream?.encryption != true || encryptedChatState.sendingKeyUuid != null)
+                                SendMessageView(viewModel, canSend = canSend)
                             }
                         }
                     }
@@ -694,6 +696,7 @@ internal fun ChatMessage(
     viewModel: ChatDialogViewModel,
     navController: NavHostController,
     history: ChatHistoryPresentation,
+    canReply: Boolean,
     onImageLoad: () -> Unit,
     onForwardMessage: ((MessageUIO) -> Unit)? = null,
 ) {
@@ -811,12 +814,19 @@ internal fun ChatMessage(
                     TextMessageView(item, viewModel, navController, onImageLoad, onForwardMessage,
                         lockedPresentation = EncryptedChatPresentation.Locked(item.payload.keyUuid.orEmpty()))
                 } // Opaque service envelopes wait for their scoped presentation; never render them as messages.
-            } else if (Patterns.WEB_URL.matcher(item.payload.content)
-                    .matches() && item.payload.content.contains(viewModel.repo.jitsiServerUrl)
-            ) {
-                CallMessageView(item, viewModel, navController, onForwardMessage)
             } else {
-                TextMessageView(item, viewModel, navController, onImageLoad, onForwardMessage)
+                SwipeToReply(
+                    enabled = canReply && !selectionMode && viewModel.canSelectMessage(item),
+                    onReply = { viewModel.onQuoteMessageClicked(item) },
+                ) {
+                    if (Patterns.WEB_URL.matcher(item.payload.content)
+                            .matches() && item.payload.content.contains(viewModel.repo.jitsiServerUrl)
+                    ) {
+                        CallMessageView(item, viewModel, navController, onForwardMessage)
+                    } else {
+                        TextMessageView(item, viewModel, navController, onImageLoad, onForwardMessage)
+                    }
+                }
             }
         }
     }
