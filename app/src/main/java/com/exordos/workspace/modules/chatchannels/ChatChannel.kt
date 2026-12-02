@@ -73,6 +73,12 @@ fun ChatChannel(
 ) {
     val users by viewModel.users.collectAsStateWithLifecycle(emptyMap())
     val lastMessages by viewModel.lastMessages.collectAsStateWithLifecycle(emptyMap())
+    val repository by viewModel.eventsRepo.collectAsStateWithLifecycle()
+    val selectedServer by viewModel.userViewModel.selectedServer.collectAsStateWithLifecycle()
+    val avatarServer = selectedServer?.takeIf {
+        repository?.matchesServerConfiguration(it) == true &&
+            (item.projectId == null || item.projectId == it.projectUuid)
+    }
     val previewContext = LocalContext.current
     val encryptedPreviews by viewModel.encryptedPreviews.collectAsState()
     DisposableEffect(viewModel, item.uuid, item.encryption) {
@@ -112,19 +118,21 @@ fun ChatChannel(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             val directUser = users[item.directUserUuid]
-            val avatarUrn = directUser?.avatar
+            val channelAvatar = item.avatar.takeIf { avatarServer != null }
+            val avatarUrn = channelAvatar ?: directUser?.avatar
             val lastMessage = lastMessages[item.lastMessageUuid]
             val encryptedPreview = if (item.encryption && encryptedPreviews.containsKey(item.uuid)) viewModel.encryptedPreview(item.uuid)
                 ?.takeIf { it.catalogMessageUuid == lastMessage?.uuid } else null
             Box(Modifier.padding(start = 8.dp, top = 12.dp, end = 12.dp, bottom = 12.dp).size(40.dp)) {
                 Avatar(
                     avatarUrn,
-                    viewModel.client.userViewModel?.baseUrl?.value ?: "",
-                    viewModel.client.authHeaders(),
+                    selectedServer?.baseUrl.orEmpty(),
+                    viewModel.client.authHeaders(avatarServer?.id),
                     item.color,
                     item.name,
                     Modifier.size(40.dp).clip(RoundedCornerShape(8.dp))
-                        .background(if (currentlySelectedStream?.uuid == item.uuid) palette.cardBackgroundBase else Color.Transparent)
+                        .background(if (currentlySelectedStream?.uuid == item.uuid) palette.cardBackgroundBase else Color.Transparent),
+                    memberOnly = channelAvatar != null,
                 )
                 if (item.encryption) EncryptedChatAvatarBadge(Modifier.align(Alignment.Center))
             }

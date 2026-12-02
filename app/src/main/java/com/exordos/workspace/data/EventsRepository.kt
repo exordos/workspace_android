@@ -15,8 +15,11 @@ import androidx.room3.ColumnTypeConverters
 import androidx.room3.Database
 import androidx.room3.Room
 import androidx.room3.RoomDatabase
+import androidx.room3.migration.Migration
 import androidx.room3.withWriteTransaction
+import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.driver.AndroidSQLiteDriver
+import androidx.sqlite.execSQL
 import io.ktor.client.plugins.websocket.DefaultClientWebSocketSession
 import io.ktor.client.plugins.websocket.webSocket
 import io.ktor.client.request.headers
@@ -124,6 +127,12 @@ private const val MAX_RETRY_DELAY_MILLIS = 30_000L
 private const val REALTIME_PROBE_INTERVAL_MILLIS = 30_000L
 private const val EVENTS_CURSOR_EXPIRED_STATUS_CODE = 410
 
+internal val streamAvatarMigration = object : Migration(1, 2) {
+    override suspend fun migrate(connection: SQLiteConnection) {
+        connection.execSQL("ALTER TABLE StreamUIO ADD COLUMN avatar TEXT")
+    }
+}
+
 @Database(
     entities = [
         UserUIO::class,
@@ -137,7 +146,7 @@ private const val EVENTS_CURSOR_EXPIRED_STATUS_CODE = 410
         MessageUIO::class,
         MessageReactionUIO::class,
     ],
-    version = 1
+    version = 2
 )
 
 @ColumnTypeConverters(MapConverters::class)
@@ -170,6 +179,7 @@ class EventsRepository(
     val db =
         Room.databaseBuilder<AppDatabase>(context, repositoryDatabaseName(config))
             .setDriver(AndroidSQLiteDriver())
+            .addMigrations(streamAvatarMigration)
             .build()
 
     internal fun matchesServerConfiguration(server: ServerConfig): Boolean =

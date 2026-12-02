@@ -1,10 +1,13 @@
 package com.exordos.workspace.modules.streaminfo
 
+import android.graphics.Bitmap
+import android.graphics.Color
 import com.exordos.workspace.data.uio.toUio
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.material3.Text
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -17,6 +20,7 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -194,8 +198,69 @@ class StreamInfoAvailabilityUiTest {
         }
     }
 
+    @Test fun ordinaryChannelShowsPictureAndUpdatesItFromStreamEvents() = runBlocking {
+        withFixture(channel = true, encryption = false) { fixture ->
+            fixture.peer.avatarImage = sampleAvatar(Color.GREEN)
+            fixture.peer.stream = fixture.peer.stream.copy(avatar = STREAM_AVATAR)
+            fixture.repo.setInitialStreams(listOf(fixture.peer.stream.toUio()))
+            show(fixture.info)
+            compose.waitUntil(5_000) { fixture.info.stream.value?.avatar == STREAM_AVATAR }
+            val cover = compose.onNodeWithTag("chat-profile-cover").assertIsDisplayed()
+            compose.waitUntil(5_000) {
+                val frame = cover.captureToImage().asAndroidBitmap()
+                frame.getPixel(frame.width / 2, frame.height / 3) == Color.GREEN
+            }
+            compose.onNodeWithTag("stream-avatar-change").assertDoesNotExist()
+            compose.onNodeWithTag("stream-avatar-reset").assertDoesNotExist()
+
+            fixture.peer.avatarImage = sampleAvatar(Color.BLUE)
+            fixture.peer.stream = fixture.peer.stream.copy(avatar = REPLACEMENT_AVATAR)
+            fixture.repo.didReceiveStreamEvent(Json.encodeToString(fixture.peer.stream), "updated")
+            compose.waitUntil(5_000) {
+                val frame = cover.captureToImage().asAndroidBitmap()
+                frame.getPixel(frame.width / 2, frame.height / 3) == Color.BLUE
+            }
+
+            fixture.peer.stream = fixture.peer.stream.copy(avatar = null)
+            fixture.repo.didReceiveStreamEvent(Json.encodeToString(fixture.peer.stream), "updated")
+            compose.waitUntil(5_000) { fixture.info.stream.value?.avatar == null }
+            compose.onNodeWithTag("chat-profile-cover-photo").assertDoesNotExist()
+        }
+    }
+
+    private fun sampleAvatar(color: Int): ByteArray = ByteArrayOutputStream().use { output ->
+        val bitmap = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
+        try {
+            bitmap.eraseColor(color)
+            check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output))
+            output.toByteArray()
+        } finally { bitmap.recycle() }
+    }
+
+    @Test fun protectedChannelShowsPictureAndLockWithoutTheChatKey() = runBlocking {
+        withFixture(channel = true) { fixture ->
+            fixture.peer.avatarImage = sampleAvatar(Color.BLUE)
+            fixture.peer.stream = fixture.peer.stream.copy(avatar = STREAM_AVATAR)
+            fixture.repo.didReceiveStreamEvent(Json.encodeToString(fixture.peer.stream), "updated")
+            show(fixture.info)
+            ready(fixture.info)
+            assertNull(fixture.info.encryptedChatState.value.sendingKeyUuid)
+            val avatar = compose.onNodeWithTag("protected-stream-avatar").assertIsDisplayed()
+            compose.waitUntil(5_000) {
+                val frame = avatar.captureToImage().asAndroidBitmap()
+                frame.getPixel(frame.width / 4, frame.height / 4) == Color.BLUE
+            }
+            val encryptedLabel = InstrumentationRegistry.getInstrumentation().targetContext.getString(R.string.encrypted_chat_title)
+            compose.onNodeWithContentDescription(encryptedLabel).assertIsDisplayed()
+            compose.onNodeWithTag("protected-stream-settings").performClick()
+            compose.onNodeWithTag("stream-avatar-change").assertDoesNotExist()
+            compose.onNodeWithTag("stream-avatar-reset").assertDoesNotExist()
+            assertEquals(CURRENT_KEY, fixture.info.stream.value?.currentEncryptionKeyUuid)
+        }
+    }
+
     @Test fun memberCanInspectTypeAndKeysButCannotEditDeleteOrInvite() = runBlocking {
-        withFixture(role = "member") { fixture ->
+        withFixture(role = "member", channel = true) { fixture ->
             val context = InstrumentationRegistry.getInstrumentation().targetContext
             show(fixture.info)
             ready(fixture.info)
@@ -205,6 +270,7 @@ class StreamInfoAvailabilityUiTest {
             compose.onNodeWithTag("protected-stream-name").assertIsNotEnabled()
             compose.onNodeWithTag("protected-stream-description").assertIsNotEnabled()
             compose.onNodeWithTag("protected-stream-save").assertDoesNotExist()
+            compose.onNodeWithTag("stream-avatar-change").assertDoesNotExist()
             compose.onNodeWithTag("protected-stream-delete-row").assertDoesNotExist()
             compose.onNodeWithTag("protected-stream-type-row").performClick()
             assertReadOnlyType()
@@ -290,9 +356,18 @@ class StreamInfoAvailabilityUiTest {
         }
     }
 
-    private suspend fun withFixture(role: String = "owner", initialStream: Boolean = true, block: suspend (Fixture) -> Unit) {
+    private suspend fun withFixture(
+        role: String = "owner",
+        initialStream: Boolean = true,
+        channel: Boolean = false,
+        encryption: Boolean = true,
+        block: suspend (Fixture) -> Unit,
+    ) {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val peer = ProtectedInfoPeer(role)
+        val peer = ProtectedInfoPeer(role).apply {
+            stream = stream.copy(isPrivate = !channel, encryption = encryption,
+                currentEncryptionKeyUuid = CURRENT_KEY.takeIf { encryption })
+        }
         val directory = File(context.cacheDir, "cassi-stream-info-${UUID.randomUUID()}").apply { mkdirs() }
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val dataStore = PreferenceDataStoreFactory.create(scope = scope) { File(directory, "fixture.preferences_pb") }
@@ -369,6 +444,7 @@ class StreamInfoAvailabilityUiTest {
             StreamBindingResponseData(UUID.randomUUID().toString(), if (role == "owner") "member" else "owner", STREAM, PARTNER))
         val mutations = CopyOnWriteArrayList<String>()
         val deleteRequests = AtomicInteger(0)
+        @Volatile var avatarImage: ByteArray? = null
         @Volatile var deleted = false
         @Volatile var beforeDeleteResponse: (() -> Unit)? = null
         init {
@@ -415,6 +491,15 @@ class StreamInfoAvailabilityUiTest {
                 connection.getOutputStream().write("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
                 return
             }
+            val image = avatarImage
+            if (method == "GET" && path == "/api/workspace/v1/messenger/files/${stream.avatar?.removePrefix("urn:image:")}/actions/download" && image != null) {
+                connection.getOutputStream().apply {
+                    write("HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: ${image.size}\r\nConnection: close\r\n\r\n".toByteArray())
+                    write(image)
+                    flush()
+                }
+                return
+            }
             var status = 200
             val body = when {
                 path == "/api/workspace/v1/messenger/me/" -> Json.encodeToString(viewer)
@@ -449,6 +534,8 @@ class StreamInfoAvailabilityUiTest {
     companion object {
         private const val STREAM = "939dd3e4-7120-4fba-8a47-9c35968a0795"
         private const val TOPIC = "4e528a0c-ac4d-4579-bae1-51dbbb081c52"
+        private const val STREAM_AVATAR = "urn:image:00000000-0000-4000-8000-000000000057"
+        private const val REPLACEMENT_AVATAR = "urn:image:00000000-0000-4000-8000-000000000058"
         private const val OTHER_TOPIC = "fda69ee4-d0fd-44cd-a48b-e802339c7af0"
         private const val PROJECT = "a4e8176b-bbd6-41cc-a630-f99f03211f70"
         private const val VIEWER = "831dc945-a43e-409d-82a4-7088bd2fdb8e"

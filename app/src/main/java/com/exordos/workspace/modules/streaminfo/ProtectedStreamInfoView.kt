@@ -91,7 +91,7 @@ fun ProtectedStreamInfoView(viewModel: StreamInfoViewModel, navController: NavHo
     val encryption by viewModel.encryptedChatState.collectAsStateWithLifecycle()
     val pooledMessages by viewModel.repo.messages.collectAsStateWithLifecycle(emptyList())
     val selectedServer by viewModel.client.requireUserViewModel().selectedServer.collectAsStateWithLifecycle()
-    val memberBaseUrl = selectedServer?.takeIf { it.id == viewModel.repo.serverId }?.baseUrl.orEmpty()
+    val memberBaseUrl = selectedServer?.takeIf(viewModel.repo::matchesServerConfiguration)?.baseUrl.orEmpty()
     val memberAuthHeaders = viewModel.client.authHeaders(viewModel.repo.serverId)
     val context = LocalContext.current
     val setProtectedBottomBarStyle = LocalProtectedBottomBarStyle.current
@@ -196,7 +196,7 @@ fun ProtectedStreamInfoView(viewModel: StreamInfoViewModel, navController: NavHo
             ProtectedInfoPage.INFO -> Column(Modifier.fillMaxSize().padding(padding)
                 .verticalScroll(rememberScrollState()).testTag("protected-stream-info")) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
-                    ProtectedAvatar(current, 64, selectedServer?.baseUrl.orEmpty(), viewModel)
+                    ProtectedAvatar(current, 64, memberBaseUrl, memberAuthHeaders)
                     Column(Modifier.weight(1f).padding(start = 16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(current.name, color = Color.White, fontSize = 20.sp, lineHeight = 24.sp, fontWeight = FontWeight.Medium,
                             fontFamily = InterFontFamily, letterSpacing = 0.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -259,7 +259,7 @@ fun ProtectedStreamInfoView(viewModel: StreamInfoViewModel, navController: NavHo
             ProtectedInfoPage.EDIT -> Column(Modifier.fillMaxSize().padding(padding)
                 .verticalScroll(rememberScrollState()).testTag("protected-stream-edit")) {
                 Box(Modifier.fillMaxWidth().padding(bottom = 12.dp), contentAlignment = Alignment.Center) {
-                    ProtectedAvatar(current, 80, selectedServer?.baseUrl.orEmpty(), viewModel)
+                    ProtectedAvatar(current, 80, memberBaseUrl, memberAuthHeaders)
                 }
                 ProtectedEditField(stringResource(R.string.protected_stream_name), name, editable && !busy, "protected-stream-name", { value -> name = value; dirty = true }, ::save)
                 Spacer(Modifier.height(12.dp))
@@ -348,9 +348,10 @@ private fun ProtectedInfoHeader(title: String?, onBack: () -> Unit, onClose: () 
 }
 
 @Composable
-private fun ProtectedAvatar(stream: StreamUIO, size: Int, baseUrl: String, viewModel: StreamInfoViewModel) {
-    Box(Modifier.size(size.dp), contentAlignment = Alignment.Center) {
-        Avatar(null, baseUrl, viewModel.client.authHeaders(), stream.color, stream.name, Modifier.fillMaxSize())
+private fun ProtectedAvatar(stream: StreamUIO, size: Int, baseUrl: String, authHeaders: List<AuthHeader>) {
+    Box(Modifier.size(size.dp).testTag("protected-stream-avatar"), contentAlignment = Alignment.Center) {
+        Avatar(stream.avatar, baseUrl, authHeaders, stream.color, stream.name,
+            Modifier.fillMaxSize(), memberOnly = true)
         EncryptedChatAvatarBadge(Modifier.size(if (size >= 80) 28.dp else 24.dp))
     }
 }

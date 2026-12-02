@@ -43,6 +43,7 @@ This map describes covered contracts; it does not establish full line coverage.
 | Web-link origin/UUID/port/IPv6 handling, device-locale independence | `WorkspaceShareTest` |
 | Message time, unit boundaries, Russian declension, timezone/DST | `MessageTimeFormattingTest` |
 | Mention composer and emoji | `ComposerMentionTest`, `EmojiReactionTest`, optimized emoji driver |
+| Channel picture rendering, realtime replacement and reset, account-scoped reads, and cache migration | `StreamAvatarContractTest`, `StreamAvatarMigrationTest`, `StreamInfoAvailabilityUiTest`, `AvatarImageRequestTest` |
 | Avatar origins/redirects and credential minimization | `AvatarOriginTest`, `AvatarImageRequestTest`, `AvatarRedirectPolicyTest` |
 | Remote TLS enforcement before transport, redirect/downgrade rejection, exact loopback exceptions and private error text | `WorkspaceTransportPolicyTest`, `WorkspaceTransportTest` |
 | Encryption, key requests/grants/rotation, deletion, stale runtime | `WorkspaceChatCryptoTest`, `ChatKeyStorageTest`, `EncryptedChat*Test`, `EncryptedConversationUiTest`, interop verifier |

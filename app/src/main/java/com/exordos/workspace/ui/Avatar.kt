@@ -7,6 +7,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -31,12 +35,16 @@ fun Avatar(
     name: String,
     modifier: Modifier,
     initialFontSize: TextUnit = 24.sp,
+    memberOnly: Boolean = false,
 ) {
-    val imageRequest = avatarImageRequest(LocalContext.current, avatarUrn, baseUrl, authHeaders)
-    if (imageRequest != null) {
+    val context = LocalContext.current
+    val imageRequest = avatarImageRequest(context, avatarUrn, baseUrl, authHeaders, memberOnly = memberOnly)
+    var imageFailed by remember(imageRequest?.data, authHeaders.takeIf { memberOnly }) { mutableStateOf(false) }
+    if (imageRequest != null && !imageFailed) {
         AsyncImage(
             model = imageRequest,
-            imageLoader = avatarImageLoader(LocalContext.current),
+            imageLoader = avatarImageLoader(context),
+            onError = { if (memberOnly) imageFailed = true },
             contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = modifier

@@ -1,6 +1,14 @@
 package com.exordos.workspace.data
 
+import com.exordos.workspace.data.remote.dto.parseCanonicalUuid
+
 object UrnParser {
+    internal fun canonicalStreamAvatar(value: String?): String? {
+        val prefix = "urn:image:"
+        if (value == null || !value.startsWith(prefix)) return null
+        return parseCanonicalUuid(value.removePrefix(prefix))?.let { prefix + it }
+    }
+
     /** Parse the namespace before interpreting the identifier, which may itself contain colons. */
     fun namespace(urn: String?): String? {
         if (urn == null || !urn.startsWith("urn:")) return null

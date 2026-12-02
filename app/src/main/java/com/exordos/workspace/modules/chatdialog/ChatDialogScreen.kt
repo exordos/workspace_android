@@ -133,6 +133,7 @@ import com.exordos.workspace.modules.encryptedchat.EncryptedChatBackground
 import com.exordos.workspace.modules.encryptedchat.EncryptedChatLock
 import com.exordos.workspace.modules.encryptedchat.EncryptedChatLinkColor
 import com.exordos.workspace.ui.AnimatedGif
+import com.exordos.workspace.ui.Avatar
 import com.exordos.workspace.ui.FullScreenError
 import com.exordos.workspace.ui.RetrySnackbarHost
 import com.exordos.workspace.ui.theme.InterFontFamily
@@ -146,6 +147,7 @@ fun ChatDialogScreen(
 ) {
     val directUser by viewModel.directUser.collectAsStateWithLifecycle()
     val stream by viewModel.stream.collectAsStateWithLifecycle()
+    val streamAvatarServer by viewModel.userViewModel.selectedServer.collectAsStateWithLifecycle()
     val encryptedChatState by viewModel.encryptedChatState.collectAsStateWithLifecycle()
     val canSend = stream?.encryption != true || encryptedChatState.sendingKeyUuid != null
     val protectedCallState by viewModel.protectedCallState.collectAsStateWithLifecycle()
@@ -405,8 +407,13 @@ fun ChatDialogScreen(
                         val contact = directUser?.takeIf { it.uuid == contactUuid }
                         val profileDescription = stringResource(if (contactUuid != null) R.string.chat_profile_open_contact
                             else R.string.chat_profile_open_channel)
-                        Column(
-                            verticalArrangement = Arrangement.Center,
+                        val avatarServer = streamAvatarServer?.takeIf {
+                            viewModel.repo.matchesServerConfiguration(it) &&
+                                (profileStream?.projectId == null || profileStream.projectId == it.projectUuid)
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier
                                 .testTag("conversation-profile-action")
                                 .clickable(
@@ -426,52 +433,62 @@ fun ChatDialogScreen(
                                     }
                                 },
                         ) {
-                            val title = if (viewModel.isDirectMessages) {
-                                directUser?.displayableName()?.takeIf { it.isNotBlank() } ?: stream?.name ?: viewModel.chatTitle
-                            } else {
-                                viewModel.topicName ?: viewModel.chatTitle
-                            }
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                if (stream?.encryption == true) {
-                                    EncryptedChatLock(
-                                        modifier = Modifier.testTag("conversation-protected-lock"),
-                                        contentDescription = stringResource(R.string.encrypted_chat_title),
-                                        tint = LocalWorkspaceColorsPalette.current.protectedChatHeaderAccent,
-                                    )
-                                }
-                                Text(
-                                    title,
-                                    color = LocalWorkspaceColorsPalette.current.textHeaders,
-                                    fontSize = if (stream?.encryption == true) 14.sp else 16.sp,
-                                    fontFamily = InterFontFamily,
-                                    fontWeight = FontWeight.Medium,
-                                    modifier = if (stream?.encryption == true) Modifier.testTag("conversation-title").weight(1f, fill = false) else Modifier.testTag("conversation-title"),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                            val channelAvatar = profileStream?.avatar
+                            if (avatarServer != null && profileStream != null && channelAvatar != null) {
+                                Avatar(
+                                    channelAvatar, avatarServer.baseUrl, viewModel.client.authHeaders(avatarServer.id),
+                                    profileStream.color, profileStream.name, Modifier.size(32.dp).testTag("conversation-avatar"),
+                                    initialFontSize = 16.sp, memberOnly = true,
                                 )
                             }
-                            val user = directUser
-                            if (streamBindings.isNotEmpty()) {
-                                val currentBindedOnlineUsers = streamBindings.mapNotNull { binding -> users.firstOrNull { binding.userUuid == it.uuid && it.status == "active" } }
-                                var baseText = if (viewModel.isDirectMessages && user != null) {
-                                    user.statusDescription()
+                            Column(verticalArrangement = Arrangement.Center) {
+                                val title = if (viewModel.isDirectMessages) {
+                                    directUser?.displayableName()?.takeIf { it.isNotBlank() } ?: stream?.name ?: viewModel.chatTitle
                                 } else {
-                                    context.resources.getQuantityString(
-                                        R.plurals.participants_count, streamBindings.size, streamBindings.size
+                                    viewModel.topicName ?: viewModel.chatTitle
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    if (stream?.encryption == true) {
+                                        EncryptedChatLock(
+                                            modifier = Modifier.testTag("conversation-protected-lock"),
+                                            contentDescription = stringResource(R.string.encrypted_chat_title),
+                                            tint = LocalWorkspaceColorsPalette.current.protectedChatHeaderAccent,
+                                        )
+                                    }
+                                    Text(
+                                        title,
+                                        color = LocalWorkspaceColorsPalette.current.textHeaders,
+                                        fontSize = if (stream?.encryption == true) 14.sp else 16.sp,
+                                        fontFamily = InterFontFamily,
+                                        fontWeight = FontWeight.Medium,
+                                        modifier = if (stream?.encryption == true) Modifier.testTag("conversation-title").weight(1f, fill = false) else Modifier.testTag("conversation-title"),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                                if (!viewModel.isDirectMessages && currentBindedOnlineUsers.count() > 0) {
-                                    baseText += ", ${currentBindedOnlineUsers.count()} онлайн"
+                                val user = directUser
+                                if (streamBindings.isNotEmpty()) {
+                                    val currentBindedOnlineUsers = streamBindings.mapNotNull { binding -> users.firstOrNull { binding.userUuid == it.uuid && it.status == "active" } }
+                                    var baseText = if (viewModel.isDirectMessages && user != null) {
+                                        user.statusDescription()
+                                    } else {
+                                        context.resources.getQuantityString(
+                                            R.plurals.participants_count, streamBindings.size, streamBindings.size
+                                        )
+                                    }
+                                    if (!viewModel.isDirectMessages && currentBindedOnlineUsers.count() > 0) {
+                                        baseText += ", ${currentBindedOnlineUsers.count()} онлайн"
+                                    }
+                                    Text(
+                                        baseText,
+                                        modifier = Modifier.testTag("conversation-subtitle"),
+                                        color = LocalWorkspaceColorsPalette.current.textHeaders.copy(alpha = 0.7f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        fontSize = if (stream?.encryption == true) 12.sp else 14.sp,
+                                        fontFamily = InterFontFamily,
+                                    )
                                 }
-                                Text(
-                                    baseText,
-                                    modifier = Modifier.testTag("conversation-subtitle"),
-                                    color = LocalWorkspaceColorsPalette.current.textHeaders.copy(alpha = 0.7f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    fontSize = if (stream?.encryption == true) 12.sp else 14.sp,
-                                    fontFamily = InterFontFamily,
-                                )
                             }
                         }
                     },
