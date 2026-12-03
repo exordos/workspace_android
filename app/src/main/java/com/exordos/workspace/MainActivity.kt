@@ -49,7 +49,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
@@ -72,6 +71,7 @@ import androidx.navigation.NavGraphBuilder
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import androidx.work.Configuration
@@ -389,7 +389,9 @@ fun WorkspaceApp(
     onDeepLinkHandled: () -> Unit
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
-    var navController = rememberNavController()
+    val navController = rememberNavController()
+    val backStackEntry by navController.currentBackStackEntryAsState()
+    val currentRoute = backStackEntry?.destination?.route ?: Chat.route
     val destinationList = listOf<Destinations>(
         Home,
         Chat,
@@ -416,15 +418,13 @@ fun WorkspaceApp(
     val avatarAuthHeaders = workspaceApiClient.authHeaders(selectedServer?.id)
     val pushOwnerProof = currentUserRepository?.verifiedOwnerAuthentication?.collectAsState()?.value
     val currentCallMessage by viewModel.currentCallMessage.collectAsState()
-    var currentDestination = rememberSaveable { mutableStateOf(0 ) }
     var chatsHidingNavigation by remember { mutableIntStateOf(0) }
     var protectedBottomBarVisibility by remember { mutableStateOf<Boolean?>(null) }
     val setProtectedBottomBarStyle: (Boolean?) -> Unit = remember { { protectedBottomBarVisibility = it } }
     val protectedBottomBar = protectedBottomBarVisibility != null
     val navigationVisible = protectedBottomBarVisibility ?: (chatsHidingNavigation == 0)
-    val selectDestination: (Int) -> Unit = { index ->
-        currentDestination.value = index
-        navController.navigate(destinationList[index].route) {
+    val selectDestination: (Destinations) -> Unit = { destination ->
+        navController.navigate(destination.route) {
             popUpTo(navController.graph.findStartDestination().id) { saveState = true }
             launchSingleTop = true
             restoreState = true
@@ -445,7 +445,7 @@ fun WorkspaceApp(
         val repository = currentUserRepository ?: return@LaunchedEffect
         val account = confirmedAccountContext(workspaceApiClient, repository) ?: return@LaunchedEffect
         if (account.userUuid != route.userUuid) { onDeepLinkHandled(); return@LaunchedEffect }
-        selectDestination(1)
+        if (navController.currentDestination?.route != Chat.route) selectDestination(Chat)
     }
 
     LaunchedEffect(lifecycleOwner) {
@@ -463,14 +463,14 @@ fun WorkspaceApp(
         navigationSuiteItems = {
             if (!navigationVisible || protectedBottomBar) return@NavigationSuiteScaffold
 
-            destinationList.forEachIndexed { index, destination ->
+            destinationList.forEach { destination ->
                 item(
                     icon = {
                         DestinationIcon(destination, avatarUser, selectedServer?.baseUrl.orEmpty(),
                             avatarAuthHeaders, avatarSize = 28.dp, contentDescription = destination.title)
                     },
-                    selected = index == currentDestination.value,
-                    onClick = { selectDestination(index) }
+                    selected = destination.route == currentRoute,
+                    onClick = { selectDestination(destination) }
                 )
             }
         }
@@ -495,7 +495,7 @@ fun WorkspaceApp(
                         )
                 ) {
                     RequestNotificationPermissionIfNeeded()
-                    NavHost(navController = navController, startDestination = Home.route) {
+                    NavHost(navController = navController, startDestination = Chat.route) {
                         composable(Home.route) {
                             HomeNavigation(workspaceApiClient, eventsRepositoryStore)
                         }
@@ -539,13 +539,13 @@ fun WorkspaceApp(
                         horizontalArrangement = Arrangement.SpaceAround,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        destinationList.forEachIndexed { index, destination ->
-                            val selected = index == currentDestination.value
+                        destinationList.forEach { destination ->
+                            val selected = destination.route == currentRoute
                             Box(
                                 Modifier.size(52.dp)
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(if (selected) Color(0xFF484848) else Color.Transparent)
-                                    .selectable(selected, role = Role.Tab, onClick = { selectDestination(index) })
+                                    .selectable(selected, role = Role.Tab, onClick = { selectDestination(destination) })
                                     .semantics { contentDescription = destination.title },
                                 contentAlignment = Alignment.Center,
                             ) {
