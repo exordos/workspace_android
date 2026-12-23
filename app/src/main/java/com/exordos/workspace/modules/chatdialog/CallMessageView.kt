@@ -24,6 +24,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -54,6 +55,8 @@ fun CallMessageView(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val users by viewModel.users.collectAsStateWithLifecycle()
+    val pendingReads by viewModel.pendingReads.collectAsStateWithLifecycle()
+    val awaitingRead = !item.isOwn && item.uuid in pendingReads
     val author = users.firstOrNull { it.uuid == item.authorUuid }
     val itemUrl = URL(item.payload.content)
     val bubbleShape = if (item.isOwn) {
@@ -143,10 +146,12 @@ fun CallMessageView(
             Row(
                 verticalAlignment = Alignment.Bottom,
                 modifier = Modifier
+                    .testTag("message-bubble-${item.uuid}")
                     .background(
                         LocalWorkspaceColorsPalette.current.messageActiveCallBackground,
                         shape = bubbleShape
                     )
+                    .readHighlight(awaitingRead, bubbleShape)
                     .padding(10.dp)
                     .combinedClickable(
                         onLongClick = { menuExpanded = viewModel.canSelectMessage(item) },
@@ -165,6 +170,7 @@ fun CallMessageView(
                     )
             ) {
                 Column(
+                    modifier = if (awaitingRead) Modifier.testTag("read-pending-${item.uuid}") else Modifier,
                     horizontalAlignment = Alignment.End
                 ) {
                     Row {

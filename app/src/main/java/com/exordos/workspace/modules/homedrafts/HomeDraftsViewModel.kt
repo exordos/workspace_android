@@ -60,9 +60,10 @@ class HomeDraftsViewModel(
                 } else {
                     _topicsQueryState.value = QueryState.Loading
                     val serverId = eventsRepository.serverId
+                    val topicReads = eventsRepository.confirmedReadIds()
                     when (val response = client.performRequest(TopicsByIdsRequest(missing), serverId)) {
                         is ApiResult.Success -> {
-                            eventsRepository.setInitialTopics(response.value)
+                            eventsRepository.setInitialTopics(response.value, topicReads)
                             _topicsQueryState.value = QueryState.Success
                         }
                         is ApiResult.Error -> _topicsQueryState.value = QueryState.Error("")

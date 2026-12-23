@@ -23,6 +23,7 @@ import com.exordos.workspace.data.uio.UserUIO
 import com.exordos.workspace.data.uio.toLastMessageUIO
 import com.exordos.workspace.modules.chooseserver.QueryState
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 
 internal val StreamUIO.hasInboxUnread: Boolean
@@ -82,6 +83,7 @@ class HomeInboundsViewModel(
         val server = client.requireUserViewModel().getServer(serverId)
             ?.takeIf(eventsRepository::matchesServerConfiguration) ?: return
         val streamUuids = unreadStreams.map { it.uuid }
+        val topicReads = eventsRepository.confirmedReadIds()
         when (val response = client.performRequest(TopicsRequest(streamUuids), serverId, server)) {
             is ApiResult.Success -> {
                 val topics = response.value.filter { it.streamUuid in streamUuids }
@@ -92,7 +94,7 @@ class HomeInboundsViewModel(
                         eventsRepository.addLastMessages(messages.value.filter { it.uuid in batch }.map { it.toLastMessageUIO() })
                     }
                 }
-                eventsRepository.replaceTopicsForStreams(streamUuids, topics)
+                eventsRepository.replaceTopicsForStreams(streamUuids, topics, topicReads)
                 _topicsQueryState.value = QueryState.Success
             }
             is ApiResult.Error -> _topicsQueryState.value = QueryState.Error("")
@@ -104,7 +106,8 @@ class HomeInboundsViewModel(
             is ApiResult.Success -> response.value
             is ApiResult.Error -> return null
         }
-        val first = firstInboxUnread(messages, stream, topic)
+        val pending = eventsRepository.pendingReads.first()
+        val first = firstInboxUnread(messages.filterNot { it.uuid in pending }, stream, topic)
         return HomeFlow.ChatDialog(stream.name, stream.uuid, topic.name,
             topic.uuid, stream.isPrivate, null, first?.uuid)
     }

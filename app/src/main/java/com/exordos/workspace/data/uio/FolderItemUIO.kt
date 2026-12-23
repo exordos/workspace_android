@@ -24,6 +24,12 @@ data class FolderItemUIO(
 
 @Dao
 interface FolderItemDao {
+    @Query("SELECT * FROM FolderItemUIO WHERE streamUuid = :stream")
+    suspend fun loadForStream(stream: String): List<FolderItemUIO>
+
+    @Query("SELECT * FROM FolderItemUIO WHERE folder = :folder")
+    suspend fun loadItems(folder: String): List<FolderItemUIO>
+
 
     @Query("DELETE FROM FolderItemUIO WHERE folder = :folderUuid")
     suspend fun deleteByFolder(folderUuid: String)

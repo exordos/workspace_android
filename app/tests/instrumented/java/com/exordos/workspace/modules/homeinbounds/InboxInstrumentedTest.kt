@@ -97,7 +97,11 @@ class InboxInstrumentedTest {
                     response
                 }
                 request.path.endsWith("/messages/") -> json.encodeToString(messages)
-                "/actions/read" in request.path -> { reads += request.path; "{}" }
+                "/actions/read" in request.path -> {
+                    reads += request.path
+                    val id = request.path.substringBefore("/actions/").substringAfterLast("/")
+                    json.encodeToString(messages.single { it.uuid == id }.copy(read = true))
+                }
                 else -> "[]"
             }
             LoopbackWorkspaceServer.Response(response)
@@ -304,8 +308,16 @@ class InboxInstrumentedTest {
         }
         compose.onNodeWithTag("chat-message-${message(target, encrypted).uuid}").assertIsDisplayed()
         compose.onNodeWithTag("chat-message-${message(49, encrypted).uuid}").assertDoesNotExist()
-        compose.waitUntil(8_000) { reads.isNotEmpty() }
-        assertTrue(reads.none { "read_up_to" in it || message(49, encrypted).uuid in it })
+        if (encrypted) {
+            compose.mainClock.advanceTimeBy(500)
+            compose.waitForIdle()
+            assertTrue(reads.isEmpty())
+            assertTrue(runBlocking { account.repo.pendingReads.first().isEmpty() })
+        } else {
+            // /me succeeded but the reaction request prevented catalog completion.
+            compose.waitUntil(8_000) { reads.any { message(target, false).uuid in it } }
+            assertTrue(reads.none { "read_up_to" in it || message(49, false).uuid in it })
+        }
         compose.waitForIdle()
         runBlocking { account.repo.addMessageToStreamTopic(message(50, encrypted).toUio()) }
         compose.onNodeWithTag("chat-message-${message(target, encrypted).uuid}").assertIsDisplayed()

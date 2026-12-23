@@ -20,6 +20,11 @@ class StreamAvatarMigrationTest {
             connection.execSQL("INSERT INTO FolderItemUIO VALUES ('item', 10)")
             streamAvatarMigration.migrate(connection)
             sidebarMigration.migrate(connection)
+            readReceiptMigration.migrate(connection)
+            connection.prepare("SELECT COUNT(*) FROM ReadReceipt").use { row ->
+                assertTrue(row.step())
+                assertEquals(0L, row.getLong(0))
+            }
             connection.prepare(
                 "SELECT unreadCount, pinnedAt, orderIndex, activeUnreadCount, passiveUnreadCount FROM FolderItemUIO"
             ).use { row ->

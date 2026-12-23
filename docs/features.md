@@ -48,6 +48,13 @@ Expand the topic preview to see more open topics and then completed topics.
 The badge shows the active count, or the passive count in gray when there
 are no active messages. A muted channel can have exceptions for a topic's
 mentions or all messages. Direct chat controls offer all messages or mute.
+When you stop scrolling, visible incoming messages count as read immediately.
+Their backgrounds pulse gently until the server confirms the read. You can
+leave the conversation while confirmation is pending. The app retries after
+a connection failure. If the server refuses a read, its unread count returns.
+
+The Chat badge includes quiet messages and counts a chat in several folders
+only once. Folder totals and Inbox keep their active-message rules.
 The [push delivery rules](mobile-push.md) remain independent of list updates.
 
 ## Selecting message text

@@ -38,6 +38,7 @@ This map describes covered contracts; it does not establish full line coverage.
 | Member snapshots, late responses, user search | `StreamMembershipStateTest`, `StreamMembershipInstrumentedTest`, `UserSearchTest` |
 | Ordinary/direct/encrypted stream creation without legacy `source`, canonical key metadata and one selected member | `AddStreamRequestContractTest`, `WorkspaceRequestHttpContractTest#streamCreationUsesSupportedFieldsWithTheProductionJsonConfiguration`, `EncryptedChatRuntimeInstrumentedTest#createEncryptedStreamFinalizesKeyAndInvitationRetryDoesNotCreateAnotherStream` |
 | Chat ordering, completion holds, folder pins, active and gray badges, persisted sort mode | `DesktopSidebarParityTest`, `ActivityTimestampTest`, `ChatFolderNavigationTest`, `SidebarSettingsTest`, `StreamAvatarMigrationTest` |
+| Delayed receipt, text and call link backgrounds, folder totals, overlapping reads, stale catalog, notification changes, refusal and restart | `ChatHistoryLoadingUiTest`, `ReadDeliveryTest`, `ChatFolderNavigationTest` |
 | Active unread, topic overrides, first unread message, folders | `InboxUnreadTest`, `InboxInstrumentedTest`, `NotificationIndicatorRepositoryTest` |
 | Markdown, URNs, links, snapshots, bounded quotes | `UrnParserTest`, `MarkdownAttachmentUrnParsingTest`, `ForwardedQuoteParsingTest`, `MessageQuote*Test`, `ChatHistoryPresentationTest` |
 | Native text selection and clipboard contents for incoming/own formatted messages and quotes, link taps and whole-message selection | `MessageTextSelectionUiTest` |
@@ -134,13 +135,19 @@ trailing newline and must not break formatting checks on source files.
    Renew the session during catalog loading. A successful push must notify
    the open conversation and leave a previously deleted preview empty.
    Include recent topics whose timestamps use different offsets.
+   Hold two read responses in a chat with five unread messages in two folders.
+   Verify the topic, chat, both active folder totals and Chat badge change
+   immediately. Expect three unread, then four after a new arrival. Release
+   responses in reverse order and replay the read event. Only the pending
+   backgrounds should change. Retry offline across a restart, switch accounts,
+   and verify that locked and offscreen messages remain unread.
 5. Test updating without uninstalling on an isolated installation. Record the
    application UID, first install time, authenticated account, cached message
    and ability to read a synthetic chat key. Use the same signing identity
    throughout. Before installing a fallback, verify that it supports Room
-   schema 3 and uses the same package and a higher version code. A schema-2
+   schema 4 and uses the same package and a higher version code. A schema-3
    engine cannot open a migrated cache, even with an empty outbox. Drain pending
-   sends and cleanup entries before testing a fallback without outbox support.
+   reads, sends and cleanup entries before testing a fallback without queue support.
    A clean-queue fallback does not verify rollback with queued work.
    Local signing does not exercise Play delivery.
 6. For notification acceptance record the receipt, system notification card,

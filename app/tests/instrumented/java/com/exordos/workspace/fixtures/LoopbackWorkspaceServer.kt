@@ -29,7 +29,7 @@ class LoopbackWorkspaceServer(private val handle: (Request) -> Response) : Close
         val body: String,
         val query: String,
     )
-    data class Response(val body: String, val status: Int = 200)
+    data class Response(val body: String, val status: Int = 200, val mutationId: String? = null)
     private val socket = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
     private val workers = Executors.newCachedThreadPool()
     val url = "http://127.0.0.1:${socket.localPort}"
@@ -77,8 +77,9 @@ class LoopbackWorkspaceServer(private val handle: (Request) -> Response) : Close
         val response = handle(Request(method, target.substringBefore('?'), headers, body.decodeToString(),
             target.substringAfter('?', "")))
         val bytes = response.body.toByteArray()
+        val receipt = response.mutationId?.let { "X-Workspace-Mutation-Id: $it\r\n" }.orEmpty()
         connection.getOutputStream().apply {
-            write("HTTP/1.1 ${response.status} Result\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray())
+            write("HTTP/1.1 ${response.status} Result\r\n${receipt}Content-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray())
             write(bytes)
             flush()
         }

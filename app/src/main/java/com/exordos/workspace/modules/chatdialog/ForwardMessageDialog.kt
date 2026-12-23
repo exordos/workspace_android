@@ -212,6 +212,7 @@ internal fun ForwardMessagesDialog(
         } else {
             scope.launch {
                 topicsLoading = true
+                val topicReads = repo.confirmedReadIds()
                 when (val response = client.performRequest(TopicsRequest(listOf(stream.uuid)))) {
                     is ApiResult.Success -> {
                         topics = response.value.filter {
@@ -219,7 +220,7 @@ internal fun ForwardMessagesDialog(
                         }.distinctBy(TopicUIO::uuid).sortedWith(
                             compareByDescending<TopicUIO> { it.isDefault }.thenBy { it.name.lowercase() },
                         )
-                        repo.setInitialTopics(topics)
+                        repo.setInitialTopics(topics, topicReads)
                         if (stream.isPrivate && !stream.directUserUuid.isNullOrBlank()) {
                             topics.singleOrNull { it.isDefault }?.let { topic ->
                                 destination = ForwardDestination(stream.uuid, topic.uuid)

@@ -1,9 +1,12 @@
 package com.exordos.workspace.modules.chatdialog
 
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -203,6 +206,58 @@ class ChatHistoryLoadingUiTest {
     }
 
     @Test
+    fun visibleReadProjectsImmediatelyThenStopsPulsingWithoutASecondDecrement() = delayedRead("delayed")
+
+    @Test
+    fun incomingCallLinkPulsesUntilReadConfirmation() = delayedRead("https://meet.example.org/room")
+
+    private fun delayedRead(content: String) = runBlocking {
+        val row = message("delayed", TIMESTAMP).copy(read = false, payload = MessageResponsePayload("markdown", content))
+        // Auto advance cancels infinite animations. Own the clock before the first frame.
+        compose.mainClock.autoAdvance = false
+        try {
+            openChat(delayRead = true) { listOf(row) }
+            compose.waitUntil(7_000) {
+                compose.mainClock.advanceTimeBy(32)
+                firstRequest.count == 0L && compose.onAllNodes(hasTestTag("chat-message-delayed"))
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
+            if (content.startsWith("https://")) compose.onNodeWithText("Звонок", useUnmergedTree = true).assertIsDisplayed()
+            assertEquals(0, account.repo.streams.first().single().unreadCount)
+            assertEquals(0, account.repo.topics.first().single().unreadCount)
+            compose.waitUntil(5_000) {
+                compose.mainClock.advanceTimeBy(32)
+                compose.onAllNodes(hasTestTag("read-pending-delayed"), useUnmergedTree = true)
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithTag("read-pending-delayed", useUnmergedTree = true).assertIsDisplayed()
+            assertEquals(false, account.repo.messageDao.findByUuid(row.uuid)?.read)
+            // Sample padding, outside the text. A stationary pending label alone is insufficient.
+            if (Settings.Global.getFloat(compose.activity.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 1f) {
+                val bubble = compose.onNodeWithTag("message-bubble-delayed", useUnmergedTree = true)
+                val frames = List(4) {
+                    compose.mainClock.advanceTimeBy(400)
+                    val image = bubble.captureToImage().toPixelMap()
+                    image[4, image.height / 2]
+                }
+                assertTrue("The pending background must pulse. Samples $frames", frames.distinct().size > 1)
+            }
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+        returnSuccess.countDown()
+        withTimeout(5_000) {
+            while (account.repo.messageDao.findByUuid(row.uuid)?.read != true) delay(50)
+        }
+        compose.waitUntil(5_000) {
+            compose.onAllNodes(hasTestTag("read-pending-delayed"), useUnmergedTree = true)
+                .fetchSemanticsNodes().isEmpty()
+        }
+        assertEquals(0, account.repo.streams.first().single().unreadCount)
+        assertEquals(1, readPaths.size)
+    }
+
+    @Test
     fun failedReadIsRetriedOnResumeAndSurvivesOlderServerState(): Unit = runBlocking {
         val missing = message("retry-read", TIMESTAMP).copy(read = false)
         val activity = compose.activityRule.scenario
@@ -322,6 +377,7 @@ class ChatHistoryLoadingUiTest {
         refreshed: List<MessageResponse> = emptyList(),
         firstUnread: String? = null,
         head: String? = null,
+        delayRead: Boolean = false,
         failFirstRead: Boolean = false,
         failFirstBackfill: Boolean = false,
         respond: ((marker: String?) -> List<MessageResponse>)? = null,
@@ -331,9 +387,15 @@ class ChatHistoryLoadingUiTest {
             val marker = query.firstOrNull { it.startsWith("page_marker=") }?.substringAfter('=')
             if (request.path.endsWith("/actions/read/invoke") || request.path.endsWith("/actions/read_up_to/invoke")) {
                 readPaths.add(request.path)
+                if (delayRead) {
+                    firstRequest.countDown()
+                    check(returnSuccess.await(7, TimeUnit.SECONDS))
+                }
                 if (failFirstRead && readPaths.size == 1) {
                     return@LoopbackWorkspaceServer LoopbackWorkspaceServer.Response("""{"message":"Unavailable"}""", 503)
                 }
+                val id = request.path.substringBefore("/actions/").substringAfterLast("/")
+                return@LoopbackWorkspaceServer LoopbackWorkspaceServer.Response(Json.encodeToString(message(id, TIMESTAMP)))
             }
             when {
                 request.method != "GET" || !request.path.endsWith("/messages/") -> LoopbackWorkspaceServer.Response("{}")
@@ -360,13 +422,18 @@ class ChatHistoryLoadingUiTest {
         }
         account = WorkspaceTestAccount.create(server.url)
         val owner = UserResponseData(username = "cassi", uuid = OWNER, status = "active", avatar = "").toUio()
+        SecureTokenStore(account.repo.context).apply {
+            rememberConfirmedOwner(account.config, OWNER)
+            confirmCatalog(account.config, OWNER)
+        }
+        account.repo.jitsiServerUrl = "https://meet.example.org"
         account.repo.updateCurrentUser(owner)
         account.repo.setInitialUsers(listOf(owner))
         account.repo.setInitialStreams(listOf(
-            Stream(STREAM, 1, 0, 0, TIMESTAMP, "Channel", false, 0, defaultTopicUuid = TOPIC,
+            Stream(STREAM, 1, 1, 0, TIMESTAMP, "Channel", false, 0, defaultTopicUuid = TOPIC,
                 notificationMode = "all_messages").toUio(),
         ))
-        account.repo.setInitialTopics(listOf(topic(head)))
+        account.repo.setInitialTopics(listOf(topic(head).copy(unreadCount = 1, activeUnreadCount = 1)))
         account.repo.addMessages(cached.map { it.toUio() })
         chat = withContext(Dispatchers.Main) {
             ChatDialogViewModel(account.api, account.user, "Channel", STREAM, "Topic", TOPIC, false,
