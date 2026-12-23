@@ -37,6 +37,12 @@ interface TopicDao {
     @Query("DELETE FROM TopicUIO WHERE streamUuid IN (:streamUuids) AND uuid NOT IN (:keptUuids)")
     suspend fun deleteMissingForStreams(streamUuids: List<String>, keptUuids: List<String>)
 
+    @Query("SELECT * FROM TopicUIO WHERE uuid = :uuid")
+    suspend fun findByUuid(uuid: String): TopicUIO?
+
+    @Query("SELECT lastMessageUuid FROM TopicUIO WHERE uuid = :topicUuid AND streamUuid = :streamUuid")
+    fun observeHead(streamUuid: String, topicUuid: String): Flow<String?>
+
     @Query("SELECT * FROM TopicUIO")
     fun observeTopics(): Flow<List<TopicUIO>>
 

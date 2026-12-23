@@ -47,7 +47,7 @@ internal class WorkspacePushNotifications(private val context: Context, private 
 
     init { synchronized(lock) { removeLegacyReceipts() } }
 
-    fun receive(encoded: String): Boolean = synchronized(lock) {
+    fun receive(encoded: String, onUpdate: (PushRoute) -> Unit = {}): Boolean = synchronized(lock) {
         inbox.pruneTransientDecisions(now())
         if (encoded.toByteArray().size > 4096) return false
         val payload = runCatching { json.decodeFromString<WorkspacePushPayload>(encoded) }.getOrNull() ?: return false
@@ -76,6 +76,7 @@ internal class WorkspacePushNotifications(private val context: Context, private 
                 val alert = inbox.updateTopic(route, now(), preview.unread_count, preview.active_unread_count,
                     preview.epoch_version, preview.epoch_generation)
                 if (alert != null) {
+                    onUpdate(route)
                     if (inbox.resolve(route.identity) != null) previews[route.identity] = preview else previews.remove(route.identity)
                     render(if (alert) route.identity else null)
                 }

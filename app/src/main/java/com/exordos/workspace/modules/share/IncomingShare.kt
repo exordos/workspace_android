@@ -220,7 +220,6 @@ internal class IncomingShareSession(
         read = { request(MessagesByIdsRequest(listOf(it)), uncertain = true) },
         onConfirmed = {
             repo.addMessageToStreamTopic(it)
-            repo.messageDao.upsert(it)
         },
         prepare = ::prepare,
         verificationUuid = { canonical, target ->

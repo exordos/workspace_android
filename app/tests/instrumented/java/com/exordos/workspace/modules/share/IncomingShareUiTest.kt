@@ -64,6 +64,11 @@ class IncomingShareUiTest {
     @get:Rule val compose = createEmptyComposeRule()
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val context = instrumentation.targetContext
+    // The main tab and the dialog both contain a messenger catalog. A visible
+    // semantics node can still be in the window behind the dialog.
+    private val insideShare = hasAnyAncestor(hasTestTag("incoming-share"))
+    private fun shareTag(tag: String) = hasTestTag(tag) and insideShare
+
     private val app = context.applicationContext as WorkspaceApplication
     private lateinit var fixture: LoopbackWorkspaceServer
     private lateinit var accountId: String
@@ -136,8 +141,8 @@ class IncomingShareUiTest {
             displayed("messenger-stream-$DIRECT").performClick()
             compose.onNodeWithTag("incoming-share-composer").assertDoesNotExist()
             waitFor("messenger-topic-$DIRECT_SECOND_TOPIC")
-            compose.onNodeWithTag("messenger-topic-$DIRECT_TOPIC").assertIsDisplayed()
-            compose.onNodeWithTag("messenger-topic-$TOPIC").assertDoesNotExist()
+            compose.onNode(shareTag("messenger-topic-$DIRECT_TOPIC")).assertIsDisplayed()
+            compose.onNode(shareTag("messenger-topic-$TOPIC")).assertDoesNotExist()
             selectTopic(DIRECT_TOPIC)
             compose.onNodeWithTag("incoming-share-destination")
                 .assertTextEquals("CASSI sample direct chat · Direct general")
@@ -194,18 +199,18 @@ class IncomingShareUiTest {
         }
         ActivityScenario.launch<MainActivity>(intent).use {
             waitFor("messenger-stream-$CHANNEL")
-            val pages = compose.onNodeWithTag("folder_pages")
-            val all = compose.onNode(hasText("CASSI All chats") and isSelected())
-            val personal = compose.onNode(hasText("CASSI Personal") and isSelected())
-            val indicator = compose.onNodeWithTag("folder_tab_indicator", useUnmergedTree = true)
+            val pages = compose.onNode(shareTag("folder_pages"))
+            val all = compose.onNode(hasText("CASSI All chats") and insideShare and isSelected())
+            val personal = compose.onNode(hasText("CASSI Personal") and insideShare and isSelected())
+            val indicator = compose.onNode(shareTag("folder_tab_indicator"), useUnmergedTree = true)
             fun indicatorLeft() = indicator.fetchSemanticsNode().positionInRoot.x
 
             all.assertIsDisplayed()
-            compose.onNodeWithText("CASSI Personal").performClick()
+            compose.onNode(hasText("CASSI Personal") and insideShare).performClick()
             personal.assertIsDisplayed()
             displayed("messenger-stream-$DIRECT").assertIsDisplayed()
             assertFalse("The channel is visible in Personal", hasVisibleNode("messenger-stream-$CHANNEL"))
-            compose.onNodeWithText("CASSI All chats").performClick()
+            compose.onNode(hasText("CASSI All chats") and insideShare).performClick()
             val initial = indicatorLeft()
 
             fun beginForwardDrag() = pages.performTouchInput {
@@ -274,9 +279,9 @@ class IncomingShareUiTest {
         ActivityScenario.launch<MainActivity>(intent).use {
             waitFor("messenger-stream-$CHANNEL")
             displayed("messenger-stream-$CHANNEL").performClick()
-            val topic = compose.onNodeWithTag("messenger-topic-$TOPIC")
+            val topic = compose.onNode(shareTag("messenger-topic-$TOPIC"))
             waitFor("messenger-topic-$TOPIC")
-            val panel = compose.onNodeWithTag("messenger-topics-panel")
+            val panel = compose.onNode(shareTag("messenger-topics-panel"))
             val initial = panel.fetchSemanticsNode().positionInRoot.x
             panel.performTouchInput {
                 down(center.copy(x = width * 0.12f))
@@ -309,12 +314,12 @@ class IncomingShareUiTest {
         ActivityScenario.launch<MainActivity>(share).use {
             waitFor("messenger-stream-$CHANNEL")
             val composer = compose.onNodeWithTag("incoming-share-composer")
-            val catalog = compose.onNodeWithTag("folder_pages")
+            val catalog = compose.onNode(shareTag("folder_pages"))
             composer.assertDoesNotExist()
             displayed("messenger-stream-$CHANNEL").performClick()
             waitFor("messenger-topic-$TOPIC")
             composer.assertDoesNotExist()
-            compose.onNodeWithTag("messenger-topic-$TOPIC").performClick()
+            compose.onNode(shareTag("messenger-topic-$TOPIC")).performClick()
 
             composer.assertIsDisplayed()
             catalog.assertIsDisplayed()
@@ -322,8 +327,8 @@ class IncomingShareUiTest {
             val catalogBounds = catalog.fetchSemanticsNode().boundsInRoot
             assertTrue("The editor must sit below the recipient catalog", editorBounds.top >= catalogBounds.bottom)
             compose.onNodeWithTag("incoming-share-text").performTextReplacement("Edited share")
-            compose.onNodeWithText("CASSI Personal").performClick()
-            compose.onNode(hasText("CASSI Personal") and isSelected()).assertIsDisplayed()
+            compose.onNode(hasText("CASSI Personal") and insideShare).performClick()
+            compose.onNode(hasText("CASSI Personal") and insideShare and isSelected()).assertIsDisplayed()
             composer.assertIsDisplayed()
             displayed("messenger-stream-$DIRECT").performClick()
             compose.onNodeWithTag("incoming-share-destination")
@@ -353,11 +358,10 @@ class IncomingShareUiTest {
             putExtra(Intent.EXTRA_TEXT, "Catalog retry fixture")
         }
         ActivityScenario.launch<MainActivity>(share).use {
-            val insideShare = hasAnyAncestor(hasTestTag("incoming-share"))
             val retry = compose.onNode(hasText("Повторить запрос") and insideShare)
             compose.waitUntil(15_000) { retry.isDisplayed() }
             compose.onNode(hasText("Что-то пошло не так") and insideShare).assertIsDisplayed()
-            compose.onNodeWithTag("messenger-stream-$CHANNEL").assertDoesNotExist()
+            compose.onNode(shareTag("messenger-stream-$CHANNEL")).assertDoesNotExist()
             catalogAvailable.set(true)
             retry.performClick()
             waitFor("messenger-stream-$CHANNEL")
@@ -397,18 +401,18 @@ class IncomingShareUiTest {
     private fun selectTopic(topicUuid: String) {
         val tag = "messenger-topic-$topicUuid"
         waitFor(tag)
-        compose.onNodeWithTag(tag).performClick()
+        compose.onNode(shareTag(tag)).performClick()
         waitFor("incoming-share-send")
     }
 
-    private fun displayed(tag: String) = compose.onAllNodesWithTag(tag).let { nodes ->
+    private fun displayed(tag: String) = compose.onAllNodes(shareTag(tag)).let { nodes ->
         val index = nodes.fetchSemanticsNodes().indices.first { nodes[it].isDisplayed() }
         nodes[index]
     }
 
     private fun waitFor(tag: String) = compose.waitUntil(20_000) { hasVisibleNode(tag) }
 
-    private fun hasVisibleNode(tag: String): Boolean = compose.onAllNodesWithTag(tag).let { nodes ->
+    private fun hasVisibleNode(tag: String): Boolean = compose.onAllNodes(shareTag(tag)).let { nodes ->
         nodes.fetchSemanticsNodes().indices.any { nodes[it].isDisplayed() }
     }
 

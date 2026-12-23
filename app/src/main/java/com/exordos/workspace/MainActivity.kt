@@ -1,5 +1,9 @@
 package com.exordos.workspace
 
+import androidx.lifecycle.repeatOnLifecycle
+
+import androidx.lifecycle.Lifecycle
+
 import android.Manifest
 import android.app.Activity
 import android.app.Application
@@ -7,6 +11,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
@@ -203,9 +208,28 @@ class WorkspaceApplication : Application(), Configuration.Provider {
             appScope = appScope
         )
         // The background adapter lives with the application and never needs an Activity.
-        pushApiClient = WorkspaceAPIClient(httpClient).apply {
-            attachUserViewModel(UserViewModel(serverRepository))
-        }
+        val backgroundUser = UserViewModel(serverRepository)
+        workspaceApiClient.attachUserViewModel(backgroundUser)
+        pushApiClient = WorkspaceAPIClient(httpClient).apply { attachUserViewModel(backgroundUser) }
+        getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(
+            object : ConnectivityManager.NetworkCallback() {
+                private var online: Network? = null
+
+                override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+                    if (!capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
+                        if (network == online) online = null
+                    } else if (network != online) {
+                        online = network
+                        eventsRepositoryStore.networkRestored()
+                        if (pushEnabled) PushReconciliationWorker.schedule(this@WorkspaceApplication)
+                    }
+                }
+
+                override fun onLost(network: Network) {
+                    if (network == online) online = null
+                }
+            }
+        )
         if (!pushEnabled) return
         eventsRepositoryStore.onPushTopicUpdated = { serverId, owner, topic, epoch, generation ->
             appScope.launch(Dispatchers.IO) {
@@ -219,13 +243,6 @@ class WorkspaceApplication : Application(), Configuration.Provider {
         appScope.launch(Dispatchers.IO) { WorkspacePushNotifications(this@WorkspaceApplication).restore() }
         PushReconciliationWorker.installPeriodic(this)
         PushReconciliationWorker.schedule(this)
-        getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(
-            object : ConnectivityManager.NetworkCallback() {
-                override fun onAvailable(network: Network) {
-                    PushReconciliationWorker.schedule(this@WorkspaceApplication)
-                }
-            }
-        )
         serverRepository.onPushRegistrationNeeded = { PushRegistrationWorker.schedule(this) }
         serverRepository.unregisterPush = { serverId ->
             PushRegistrationWorker.unregister(this, serverId, pushApiClient, serverRepository)
@@ -431,8 +448,10 @@ fun WorkspaceApp(
         }
     }
 
-    LaunchedEffect(Unit) {
-        eventsRepositoryStore.startAllRepos()
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            eventsRepositoryStore.startAllRepos()
+        }
     }
 
     LaunchedEffect(pendingDeepLink, selectedServerId, selectedServer, pushOwnerProof, currentUser) {

@@ -10,6 +10,7 @@ import android.net.Uri
 import android.os.SystemClock
 import android.graphics.Rect
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.ViewTreeObserver
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.enableEdgeToEdge
@@ -158,6 +159,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /** Real authenticated Android runtime, storage, HTTP and chat screen; all data stays on loopback. */
 @RunWith(AndroidJUnit4::class)
@@ -675,8 +677,22 @@ class EncryptedConversationUiTest {
         assertFalse(chat.shouldScrollToBottom)
         capture("10-manual-history-preserved")
 
+        val decor = compose.activity.window.decorView
         compose.onNode(hasScrollToIndexAction()).performTouchInput { swipeUp() }
         compose.waitUntil(5_000) { chat.shouldScrollToBottom }
+        // Check the actual window before Espresso waits for the main looper to idle.
+        // Continuous redraws used to persist even with identical pixels and no input.
+        SystemClock.sleep(1_200)
+        val draws = AtomicInteger()
+        val observer = ViewTreeObserver.OnDrawListener { draws.incrementAndGet() }
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        instrumentation.runOnMainSync { decor.viewTreeObserver.addOnDrawListener(observer) }
+        try {
+            SystemClock.sleep(1_000)
+            assertTrue("Chat kept redrawing after return to the bottom: " + draws.get(), draws.get() < 20)
+        } finally {
+            instrumentation.runOnMainSync { decor.viewTreeObserver.removeOnDrawListener(observer) }
+        }
         waitForText(duringHistoryText)
         val afterReturnText = "Новое сообщение после возврата вниз"
         val afterReturn = fixture.incomingEncryptedMessage(afterReturnText)

@@ -105,9 +105,10 @@ class PushLinkNavigationTest {
             LoopbackWorkspaceServer.Response(body)
         }
         account = WorkspaceTestAccount.create(server.url)
-        account.repo.setInitialStreams(listOf(Json.decodeFromString<Stream>(streamPayload).toUio()))
         withTimeout(8_000) { account.repo.loadUserInfo() }
         assertNotNull(confirmedAccountContext(account.api, account.repo))
+        account.repo.setInitialStreams(listOf(Json.decodeFromString<Stream>(streamPayload).toUio()))
+        assertNotNull(account.repo.streamDao.findByUuid(stream))
         val registration = PushKeyStore(context).getOrCreate(account.config.id,
             UUID.randomUUID().toString(), requireNotNull(account.config.projectUuid), owner)
         val route = PushRoute(UUID.randomUUID().toString(), registration.serverId,

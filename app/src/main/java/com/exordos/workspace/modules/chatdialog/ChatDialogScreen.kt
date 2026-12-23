@@ -97,6 +97,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.exordos.workspace.data.WorkspaceDateTime
@@ -107,6 +108,7 @@ import coil3.compose.AsyncImage
 import coil3.network.NetworkHeaders
 import coil3.network.httpHeaders
 import coil3.request.ImageRequest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.yield
 import org.jitsi.meet.sdk.JitsiMeetActivity
@@ -156,7 +158,7 @@ fun ChatDialogScreen(
     val messagePool by viewModel.storedMessages.collectAsStateWithLifecycle(emptyList())
     val history = remember(viewModel, streamTopicMessages, messagePool, viewer?.uuid, stream?.encryption, encryptedChatState) {
         deriveChatHistoryPresentation(streamTopicMessages["${viewModel.chatId}.${viewModel.topicUuid}"], messagePool,
-            emptyMap(), viewModel.chatId, stream?.encryption == true, viewer?.uuid, encryptedChatState)
+            emptyMap(), viewModel.chatId, stream?.encryption == true, viewer?.uuid, encryptedChatState, alreadyOrdered = true)
     }
     val messages = history.orderedMessages
     val hasMessages = !messages.isNullOrEmpty()
@@ -208,10 +210,10 @@ fun ChatDialogScreen(
             viewModel.clearProtectedCallState()
         }
     }
-    val notifiedKeys = remember { mutableSetOf<String>() }
     val notificationContext = LocalContext.current.applicationContext
     val pushEnabled = notificationContext.resources.getBoolean(R.bool.push_enabled)
     val notificationOwner = remember(viewModel) { Any() }
+    var readAttempts by remember(viewModel) { mutableStateOf(VisibleReadAttempts()) }
     val notificationLifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
     DisposableEffect(notificationOwner, pushEnabled) {
         onDispose { if (pushEnabled) WorkspacePushNotifications(notificationContext).visibility(notificationOwner, viewModel.repo.serverId, emptySet()) }
@@ -219,15 +221,30 @@ fun ChatDialogScreen(
 
 
 
-    var hasDoneInitialScroll by remember { mutableStateOf(false) }
+    var hasDoneInitialScroll by remember(viewModel) { mutableStateOf(false) }
     var imeHeight = remember { mutableStateOf(0) }
     val ime = WindowInsets.ime
     val localDensity = LocalDensity.current
     val setBottomBarVisible = LocalBottomBarVisible.current
 
-    DisposableEffect(viewModel) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(viewModel, lifecycle) {
         viewModel.onChatOpened()
-        onDispose { viewModel.onChatClosed() }
+        var paused = false
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) paused = true
+            if (event == Lifecycle.Event.ON_RESUME && paused) {
+                paused = false
+                // A short pause can start and finish within the same Compose frame.
+                readAttempts = VisibleReadAttempts()
+                viewModel.onChatResumed()
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            viewModel.onChatClosed()
+        }
     }
 
     DisposableEffect(Unit) {
@@ -252,8 +269,9 @@ fun ChatDialogScreen(
         }
     }
     val openingUnread = viewModel.firstUnreadMessageUuid != null
-    LaunchedEffect(messages?.size, openingUnread && isLoading) {
-        if (openingUnread && isLoading) return@LaunchedEffect
+    val waitingForUnread = openingUnread && (isLoading || historyQueryState is QueryState.Error)
+    LaunchedEffect(messages?.size, messages?.lastOrNull()?.uuid, waitingForUnread) {
+        if (waitingForUnread) return@LaunchedEffect
         if (!messages.isNullOrEmpty() && (!hasDoneInitialScroll || viewModel.shouldScrollToBottom)) {
             val index = if (!hasDoneInitialScroll) viewModel.initialMessageIndex(messages) else messages.lastIndex
             listState.scrollToItem(index)
@@ -261,18 +279,13 @@ fun ChatDialogScreen(
                 if (index == messages.lastIndex) viewModel.enableAutoScroll()
                 else viewModel.disableAutoScroll()
             }
+            if (openingUnread && !hasDoneInitialScroll) withFrameNanos { }
             hasDoneInitialScroll = true
         }
     }
 
-    LaunchedEffect(messages?.lastOrNull()) {
-        if ((!openingUnread || hasDoneInitialScroll) && !messages.isNullOrEmpty() && viewModel.shouldScrollToBottom) {
-            listState.scrollToItem(messages.lastIndex)
-        }
-    }
-
-    LaunchedEffect(listState, openingUnread && hasDoneInitialScroll, notificationLifecycle) {
-        if (notificationLifecycle != Lifecycle.State.RESUMED || (openingUnread && !hasDoneInitialScroll)) {
+    LaunchedEffect(listState, hasDoneInitialScroll, notificationLifecycle) {
+        if (notificationLifecycle != Lifecycle.State.RESUMED || !hasDoneInitialScroll) {
             if (pushEnabled) withContext(Dispatchers.IO) { WorkspacePushNotifications(notificationContext).visibility(notificationOwner, viewModel.repo.serverId, emptySet()) }
             return@LaunchedEffect
         }
@@ -290,6 +303,9 @@ fun ChatDialogScreen(
 
     LaunchedEffect(listState, viewModel) {
         snapshotFlow {
+            // An attachment can enter and leave composition as it acquires its final
+            // size. Only a measured list that can still advance needs correction.
+            if (!listState.canScrollForward) return@snapshotFlow null
             val layout = listState.layoutInfo
             layout.visibleItemsInfo.lastOrNull()
                 ?.let { last ->
@@ -315,7 +331,7 @@ fun ChatDialogScreen(
             // scroll would force another measure; correct only after that frame.
             withFrameNanos { }
             yield()
-            if (!viewModel.shouldScrollToBottom || listState.isScrollInProgress) return@collect
+            if (!viewModel.shouldScrollToBottom || listState.isScrollInProgress || !listState.canScrollForward) return@collect
             val layout = listState.layoutInfo
             val last = layout.visibleItemsInfo.lastOrNull() ?: return@collect
             if (last.index < layout.totalItemsCount - 1) {
@@ -328,32 +344,38 @@ fun ChatDialogScreen(
         }
     }
 
-    LaunchedEffect(listState, openingUnread && hasDoneInitialScroll, notificationLifecycle) {
-        if (notificationLifecycle != Lifecycle.State.RESUMED || (openingUnread && !hasDoneInitialScroll)) {
+    LaunchedEffect(listState, hasDoneInitialScroll, notificationLifecycle, readAttempts) {
+        if (notificationLifecycle != Lifecycle.State.RESUMED || !hasDoneInitialScroll) {
             if (pushEnabled) withContext(Dispatchers.IO) { WorkspacePushNotifications(notificationContext).visibility(notificationOwner, viewModel.repo.serverId, emptySet()) }
             return@LaunchedEffect
         }
-        snapshotFlow { listState.layoutInfo.visibleItemsInfo }
-            .collect { visibleItemsInfo ->
-                val visibleKeysNow: Set<String> =
-                    visibleItemsInfo.mapNotNull { info ->
-                        info.key as? String
-                    }.toSet()
-                if (pushEnabled) withContext(Dispatchers.IO) {
-                    WorkspacePushNotifications(notificationContext).visibleMessages(notificationOwner, viewModel.repo.serverId,
-                        viewModel.userViewModel.selectedServer.value?.projectUuid, viewModel.repo.currentUser.value?.uuid, visibleKeysNow)
-                }
-                val newlyVisible = visibleKeysNow.filter { it !in notifiedKeys }
-                if (newlyVisible.isNotEmpty()) {
-                    notifiedKeys.addAll(newlyVisible)
-                    scope.launch {
-                        viewModel.onMessagesVisible(newlyVisible)
-                    }
-                }
+        val attempts = readAttempts
+        fun visibleKeys(): Set<String> {
+            val layout = listState.layoutInfo
+            return layout.visibleItemsInfo.mapNotNull { info ->
+                if (info.size > 0 && info.offset < layout.viewportEndOffset &&
+                    info.offset + info.size > layout.viewportStartOffset) info.key as? String else null
+            }.toSet()
+        }
+        snapshotFlow { visibleKeys() to listState.isScrollInProgress }.collect { (visible, scrolling) ->
+            if (pushEnabled) withContext(Dispatchers.IO) {
+                WorkspacePushNotifications(notificationContext).visibleMessages(notificationOwner, viewModel.repo.serverId,
+                    viewModel.userViewModel.selectedServer.value?.projectUuid, viewModel.repo.currentUser.value?.uuid, visible)
             }
+            if (scrolling) return@collect
+            withFrameNanos { }
+            val settled = attempts.settled(visible, visibleKeys(), listState.isScrollInProgress)
+            if (settled.isNotEmpty()) launch { viewModel.onMessagesVisible(settled) }
+        }
     }
 
-    LaunchedEffect(listState, messages, isLoading) {
+    LaunchedEffect(listState, messages?.firstOrNull()?.uuid, historyQueryState, hasDoneInitialScroll, notificationLifecycle) {
+        if (!hasDoneInitialScroll || notificationLifecycle != Lifecycle.State.RESUMED ||
+            historyQueryState != QueryState.Success) return@LaunchedEffect
+        if (openingUnread && messages.orEmpty().none { it.uuid == viewModel.firstUnreadMessageUuid }) {
+            // A missing anchor may fall back to row zero. Do not start another automatic walk.
+            snapshotFlow { listState.isScrollInProgress }.first { it }
+        }
         snapshotFlow {
             listState.firstVisibleItemIndex to listState.layoutInfo.totalItemsCount
         }
@@ -576,7 +598,14 @@ fun ChatDialogScreen(
                         AnimatedGif(Modifier.size(80.dp).testTag("chat-history-full-loader"))
                     }
                     !hasMessages && historyQueryState is QueryState.Error -> {
-                        FullScreenError(viewModel::retryHistoryLoad)
+                        Column(Modifier.fillMaxSize()) {
+                            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                FullScreenError(viewModel::retryHistoryLoad)
+                            }
+                            if (!selectionMode && stream?.encryption == false) {
+                                SendMessageView(viewModel, canSend = canSend)
+                            }
+                        }
                     }
                     else -> Column(Modifier.fillMaxSize()) {
                         if (messages.isNullOrEmpty()) {
@@ -602,6 +631,9 @@ fun ChatDialogScreen(
                             Box(Modifier.weight(1f).fillMaxWidth()) {
                                 LazyColumn(
                                     state = listState,
+                                    // Stretch overscroll can keep invalidating a settled list after a fling
+                                    // over a resized attachment. Keep scrolling and fling physics intact.
+                                    overscrollEffect = null,
                                     modifier = Modifier
                                         .fillMaxSize()
                                         .padding(start = if (selectionMode) 0.dp else 16.dp, top = 0.dp, end = 16.dp, bottom = 8.dp),
@@ -624,13 +656,6 @@ fun ChatDialogScreen(
                                             navController,
                                             history,
                                             canReply = stream != null && canSend,
-                                            onImageLoad = {
-                                                if (viewModel.shouldScrollToBottom) {
-                                                    scope.launch {
-                                                        listState.scrollToItem(messages.lastIndex)
-                                                    }
-                                                }
-                                            },
                                             onForwardMessage = { message ->
                                                 forwardingSelection = false
                                                 forwardingMessages = listOf(message.copy(payload = message.payload.copy()))
@@ -714,7 +739,6 @@ internal fun ChatMessage(
     navController: NavHostController,
     history: ChatHistoryPresentation,
     canReply: Boolean,
-    onImageLoad: () -> Unit,
     onForwardMessage: ((MessageUIO) -> Unit)? = null,
 ) {
     val selectedMessageUuids by viewModel.selectedMessageUuids.collectAsStateWithLifecycle()
@@ -777,7 +801,7 @@ internal fun ChatMessage(
         ) {
             val encryptedPresentation = encryptedPresentations[item.uuid]
             if (encryptedPresentation is EncryptedChatPresentation.Locked) {
-                TextMessageView(item, viewModel, navController, onImageLoad, onForwardMessage,
+                TextMessageView(item, viewModel, navController, onForwardMessage,
                     lockedPresentation = encryptedPresentation)
             } else if (encryptedPresentation is EncryptedChatPresentation.Service) {
                 val payload = encryptedPresentation.payload
@@ -828,7 +852,7 @@ internal fun ChatMessage(
             } else if (item.payload.kind != "markdown" && item.payload.kind in setOf("e2ee", "key_request", "key_grant", "key_reject", "key_announced")) {
                 // Never flash raw ciphertext while the scoped presentation is being prepared.
                 if (item.payload.kind == "e2ee") {
-                    TextMessageView(item, viewModel, navController, onImageLoad, onForwardMessage,
+                    TextMessageView(item, viewModel, navController, onForwardMessage,
                         lockedPresentation = EncryptedChatPresentation.Locked(item.payload.keyUuid.orEmpty()))
                 } // Opaque service envelopes wait for their scoped presentation; never render them as messages.
             } else {
@@ -841,7 +865,7 @@ internal fun ChatMessage(
                     ) {
                         CallMessageView(item, viewModel, navController, onForwardMessage)
                     } else {
-                        TextMessageView(item, viewModel, navController, onImageLoad, onForwardMessage)
+                        TextMessageView(item, viewModel, navController, onForwardMessage)
                     }
                 }
             }

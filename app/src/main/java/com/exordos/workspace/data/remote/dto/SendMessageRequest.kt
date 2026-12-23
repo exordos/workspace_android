@@ -11,7 +11,8 @@ import com.exordos.workspace.data.remote.HTTPMethod
 data class SendMessageRequest(
     val streamUuid: String,
     val topicUuid: String?,
-    val content: String
+    val content: String,
+    val uuid: String? = null,
 ): ApiRequest<SendMessageRequestData, SendMessageResponse, ApiError> {
     override val method: HTTPMethod = HTTPMethod.POST
     override val requiresApiKey: Boolean = true
@@ -19,7 +20,8 @@ data class SendMessageRequest(
     override val data = SendMessageRequestData(
         streamUuid,
         topicUuid,
-        MessageResponsePayload("markdown", content)
+        MessageResponsePayload("markdown", content),
+        uuid,
     )
 }
 
@@ -27,7 +29,8 @@ data class SendMessageRequest(
 data class SendMessageRequestData(
     @SerialName("stream_uuid") val streamUuid: String,
     @SerialName("topic_uuid") val topicUuid: String?,
-    val payload: MessageResponsePayload
+    val payload: MessageResponsePayload,
+    val uuid: String? = null,
 )
 @Serializable
 data class SendMessageResponse(

@@ -28,7 +28,9 @@ class SecureTokenStore(context: Context) {
         TokenPair(access, refresh)
     }
     fun save(serverId: String, tokens: TokenPair) = synchronized(tokenLock) {
+        val changed = get(serverId) != tokens
         prefs.edit()
+            .apply { if (changed) remove(catalogKey(serverId)) }
             .putString(accessKey(serverId), tokens.accessToken)
             .putString(refreshKey(serverId), tokens.refreshToken)
             .apply()
@@ -49,11 +51,62 @@ class SecureTokenStore(context: Context) {
         true
     }
 
+    /** Unlike the offline catalog flag this survives an explicit login and exists on older installs. */
+    internal fun ownsDatabase(server: ServerConfig, userUuid: String): Boolean = synchronized(tokenLock) {
+        val project = server.projectUuid ?: return@synchronized false
+        val owner = ChatKeyOwner(server.baseUrl, project, userUuid)
+        prefs.getString(ownerKey(server.id), null) == Json.encodeToString(owner)
+    }
+
     /** Written only by a validated /me; survives expiry/restart without trusting replacement credentials. */
     internal fun rememberConfirmedOwner(server: ServerConfig, userUuid: String) = synchronized(tokenLock) {
         val project = server.projectUuid ?: return@synchronized
         val owner = ChatKeyOwner(server.baseUrl, project, userUuid)
         check(prefs.edit().putString(ownerKey(server.id), Json.encodeToString(owner)).commit())
+    }
+
+    // A previous /me alone does not mean Room contains a usable snapshot. A new
+    // login invalidates this binding, while rotating the same session preserves it.
+    internal fun confirmCatalog(server: ServerConfig, userUuid: String) = synchronized(tokenLock) {
+        val project = server.projectUuid ?: return@synchronized
+        val owner = ChatKeyOwner(server.baseUrl, project, userUuid)
+        val encoded = Json.encodeToString(owner)
+        if (prefs.getString(ownerKey(server.id), null) == encoded) {
+            check(prefs.edit().putString(catalogKey(server.id), encoded).commit())
+        }
+    }
+
+    internal fun catalogUser(server: ServerConfig): String? = synchronized(tokenLock) {
+        if (server.needsToRelogin || get(server.id) == null) return@synchronized null
+        val encoded = prefs.getString(catalogKey(server.id), null) ?: return@synchronized null
+        if (prefs.getString(ownerKey(server.id), null) != encoded) return@synchronized null
+        val owner = Json.decodeFromString<ChatKeyOwner>(encoded)
+        owner.userUuid.takeIf { owner.serverUrl == server.baseUrl && owner.projectUuid == server.projectUuid }
+    }
+
+    internal fun discardCatalog(serverId: String) = synchronized(tokenLock) {
+        prefs.edit().remove(catalogKey(serverId)).apply()
+    }
+
+    internal fun outbox(server: ServerConfig, userUuid: String): List<QueuedText> = synchronized(tokenLock) {
+        if (catalogUser(server) != userUuid) return@synchronized emptyList()
+        val encoded = prefs.getString(outboxKey(server.id), null) ?: return@synchronized emptyList()
+        Json.decodeFromString<List<QueuedText>>(encoded).filter {
+            it.serverUrl == server.baseUrl && it.project == server.projectUuid && it.author == userUuid
+        }
+    }
+
+    internal fun updateOutbox(server: ServerConfig, entry: QueuedText, remove: Boolean): Boolean = synchronized(tokenLock) {
+        if (server.baseUrl != entry.serverUrl || server.projectUuid != entry.project ||
+            catalogUser(server) != entry.author) return@synchronized false
+        val key = outboxKey(server.id)
+        val items = prefs.getString(key, null)?.let { Json.decodeFromString<List<QueuedText>>(it) }.orEmpty()
+        val next = when {
+            remove -> items.filterNot { it.id == entry.id }
+            items.any { it.id == entry.id } -> items.map { if (it.id == entry.id) entry else it }
+            else -> items + entry
+        }
+        prefs.edit().putString(key, Json.encodeToString(next)).commit()
     }
 
     internal fun clearPushState(serverId: String) {
@@ -71,6 +124,8 @@ class SecureTokenStore(context: Context) {
                 .remove(accessKey(serverId))
                 .remove(refreshKey(serverId))
                 .remove(ownerKey(serverId))
+                .remove(catalogKey(serverId))
+                .remove(outboxKey(serverId))
                 .commit())
         }
     }
@@ -81,6 +136,8 @@ class SecureTokenStore(context: Context) {
 
     private fun accessKey(serverId: String) = "access_$serverId"
     private fun refreshKey(serverId: String) = "refresh_$serverId"
+    private fun outboxKey(serverId: String) = "outbox_$serverId"
+    private fun catalogKey(serverId: String) = "catalog_owner_$serverId"
     private fun ownerKey(serverId: String) = "confirmed_chat_owner_$serverId"
 
     private companion object {

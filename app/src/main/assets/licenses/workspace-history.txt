@@ -1,0 +1,5 @@
+Exordos Workspace for Android
+
+The original Workspace conversation history implementation in this build
+is licensed under the Apache License, Version 2.0. See Apache-2.0.txt.
+Third-party software and assets retain their respective licenses and notices.

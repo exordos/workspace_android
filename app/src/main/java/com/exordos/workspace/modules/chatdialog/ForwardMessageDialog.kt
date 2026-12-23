@@ -170,7 +170,6 @@ internal fun ForwardMessagesDialog(
             },
             onConfirmed = {
                 repo.addMessageToStreamTopic(it)
-                repo.messageDao.upsert(it)
             },
             prepare = preparation::prepare,
             verificationUuid = { canonical, target ->

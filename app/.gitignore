@@ -1,3 +1,6 @@
 /build
 /release
 google-services.json
+
+# Generated Room snapshot for the existing database.
+/schemas/com.exordos.workspace.data.AppDatabase/2.json

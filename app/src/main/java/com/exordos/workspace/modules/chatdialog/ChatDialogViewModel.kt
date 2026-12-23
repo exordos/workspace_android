@@ -4,6 +4,7 @@ import com.exordos.workspace.data.remote.dto.UploadFileResponseData
 
 import android.content.Context
 import android.net.Uri
+import android.os.SystemClock
 import android.util.Log
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.TextFieldValue
@@ -14,7 +15,10 @@ import io.ktor.client.request.header
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -94,8 +98,9 @@ class ChatDialogViewModel(
     val stream: StateFlow<StreamUIO?> = repo.streams
         .map { list -> list.firstOrNull { it.uuid == chatId } }
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
-    internal val storedMessages = repo.messages
-    private val topicMessages = repo.messageDao.observeMessages(chatId, topicUuid)
+    internal val storedMessages = repo.messageDao.observeEncryptedMessages(chatId).distinctUntilChanged()
+    private val topicMessages = repo.conversationHistory(chatId, topicUuid)
+    private val topicHead = repo.topicDao.observeHead(chatId, topicUuid).distinctUntilChanged()
     internal val forwardFolderItems: Flow<Map<String, List<FolderItemUIO>>> = repo.folders.flatMapLatest { folders ->
         val userFolders = folders.filter { it.systemType != "all" }
         if (userFolders.isEmpty()) flowOf(emptyMap())
@@ -162,7 +167,7 @@ class ChatDialogViewModel(
             else message
         }
         mapOf("$chatId.$topicUuid" to presented)
-    }.stateIn(
+    }.flowOn(Dispatchers.Default).stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5_000),
             initialValue = emptyMap()
@@ -271,7 +276,7 @@ class ChatDialogViewModel(
         message = message,
         streamUuid = chatId,
         topicUuid = topicUuid,
-        pendingMessageUuid = possibleMessage?.uuid,
+        pendingMessageUuid = repo.outbox.value.firstOrNull { it.id == message.uuid }?.id ?: possibleMessage?.uuid,
     )
 
     fun selectedMessages(): List<MessageUIO> = messageSelection.selectedMessages()
@@ -346,7 +351,7 @@ class ChatDialogViewModel(
         message = message,
         streamUuid = chatId,
         topicUuid = topicUuid,
-        pendingMessageUuid = possibleMessage?.uuid,
+        pendingMessageUuid = repo.outbox.value.firstOrNull { it.id == message.uuid }?.id ?: possibleMessage?.uuid,
     )
 
     fun deleteMessage(message: MessageUIO) {
@@ -376,28 +381,65 @@ class ChatDialogViewModel(
     private val conversationOwner = Any()
     private var historyLoadJob: Job? = null
 
+    private var headObserver: Job? = null
+    private var unreadJumpPending = firstUnreadMessageUuid != null
+    private var headAtRequest: String? = null
+    private var retryAnchor: MessageUIO? = null
+
     fun onChatOpened() {
         repo.openConversation(conversationOwner, chatId, topicUuid)
         loadHistoryIfNeeded()
+        if (headObserver?.isActive == true) return
+        headObserver = viewModelScope.launch {
+            launch {
+                repo.historyRefreshed.collect { key ->
+                    if (key == "$chatId.$topicUuid" && historyQueryState.value is QueryState.Error && retryAnchor == null) {
+                        if (unreadJumpPending) loadHistoryIfNeeded(force = true)
+                        else _historyQueryState.value = QueryState.Success
+                    }
+                }
+            }
+            topicHead.collectLatest { head ->
+                if (head == null) return@collectLatest
+                // A topic notification often precedes the corresponding message frame.
+                delay(250)
+                historyLoadJob?.join()
+                if (head != headAtRequest && topicMessages.first().none { it.uuid == head }) {
+                    loadHistoryIfNeeded(force = true)
+                }
+            }
+        }
+    }
+
+    fun onChatResumed() {
+        loadHistoryIfNeeded(force = true)
     }
 
     fun onChatClosed() {
         repo.closeConversation(conversationOwner)
         keyRequestResolver.reset()
+        headObserver?.cancel()
+        headObserver = null
         historyLoadJob?.cancel()
         historyLoadJob = null
     }
 
     fun retryHistoryLoad() {
-        loadHistoryIfNeeded(force = true)
+        val anchor = retryAnchor
+        if (anchor == null) loadHistoryIfNeeded(force = true)
+        else viewModelScope.launch { loadNextMessages(anchor) }
     }
 
     private fun loadHistoryIfNeeded(force: Boolean = false) {
         if (historyLoadJob?.isActive == true) return
         historyLoadJob = viewModelScope.launch {
+            val head = topicHead.first()
             val cached = topicMessages.first()
             val missingAnchor = firstUnreadMessageUuid != null && cached.none { it.uuid == firstUnreadMessageUuid }
-            if (force || missingAnchor || repo.isConversationStale(chatId, topicUuid) || cached.isEmpty()) {
+            val missingHead = head != null && cached.none { it.uuid == head }
+            val window = repo.historyWindow(chatId, topicUuid)
+            if (force || window.needsLatest(SystemClock.elapsedRealtime(),
+                    repo.isConversationStale(chatId, topicUuid), missingAnchor, missingHead)) {
                 loadLatestMessages()
             } else {
                 _historyQueryState.value = QueryState.Success
@@ -453,7 +495,7 @@ class ChatDialogViewModel(
 
     fun nextMessageByUuid(currentUuid: String): MessageUIO? {
         val streamTopicKey = "${chatId}.${topicUuid}"
-        val messages = streamTopicMessages.value[streamTopicKey]?.sortedWith(compareBy<MessageUIO> { WorkspaceDateTime.parse(it.createdAt) }.thenBy { it.uuid })
+        val messages = streamTopicMessages.value[streamTopicKey]
         if (messages != null) {
             val i =
                 messages.indexOfFirst { it.uuid == currentUuid }
@@ -465,7 +507,7 @@ class ChatDialogViewModel(
 
     fun previousMessageByUuid(currentUuid: String): MessageUIO? {
         val streamTopicKey = "${chatId}.${topicUuid}"
-        val messages = streamTopicMessages.value[streamTopicKey]?.sortedWith(compareBy<MessageUIO> { WorkspaceDateTime.parse(it.createdAt) }.thenBy { it.uuid })
+        val messages = streamTopicMessages.value[streamTopicKey]
         if (messages != null) {
             val i =
                 messages.indexOfFirst { it.uuid == currentUuid }
@@ -583,7 +625,11 @@ class ChatDialogViewModel(
         return  !userReactions.value.none { it.emojiName == reaction && it.messageUuid == messageUuid }
     }
 
+    private var submittingMessage = false
+
     suspend fun onSendClicked(context: Context) {
+        if (submittingMessage) return
+        submittingMessage = true
         try {
             val text = mentions.text
             val messageId = editingMessage?.uuid
@@ -594,6 +640,8 @@ class ChatDialogViewModel(
             if (stream.value?.encryption == true)
                 messageDeletion.showActionError(R.string.encrypted_chat_error)
             else throw error
+        } finally {
+            submittingMessage = false
         }
     }
 
@@ -620,8 +668,15 @@ class ChatDialogViewModel(
         var attachmentsSuffix = ""
         for (attachment in attachmentList) {
             val attachmentKey = "${attachment.uri}:${attachment.fileName}:${attachment.type}"
-            val response = uploadedAttachments[attachmentKey]?.let { ApiResult.Success(it) }
-                ?: client.uploadStreamFile(attachment.fileName, context, attachment.uri, chatId)
+            val response = try {
+                uploadedAttachments[attachmentKey]?.let { ApiResult.Success(it) }
+                    ?: client.uploadStreamFile(attachment.fileName, context, attachment.uri, chatId)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                messageDeletion.showActionError(if (encrypted) R.string.encrypted_chat_error else R.string.chat_send_unavailable)
+                return
+            }
             when(response) {
                 is ApiResult.Success -> {
                     if (encrypted) uploadedAttachments[attachmentKey] = response.value
@@ -629,7 +684,8 @@ class ChatDialogViewModel(
                     attachmentsSuffix += "[$label](urn:${attachment.type}:${response.value.uuid})\n\n"
                 }
                 is ApiResult.Error -> {
-                    if (encrypted) { messageDeletion.showActionError(R.string.encrypted_chat_error); return }
+                    messageDeletion.showActionError(if (encrypted) R.string.encrypted_chat_error else R.string.chat_send_unavailable)
+                    return
                 }
             }
         }
@@ -639,11 +695,15 @@ class ChatDialogViewModel(
             messageText += attachmentsSuffix
         }
         if (messageText.isBlank()) return
-        sendTextMessage(messageText)
+        sendTextMessage(messageText, queue = attachmentList.isEmpty(), submittedAttachments = attachmentList)
     }
 
     @OptIn(ExperimentalUuidApi::class)
-    suspend fun sendTextMessage(messageText: String) {
+    suspend fun sendTextMessage(
+        messageText: String,
+        queue: Boolean = false,
+        submittedAttachments: List<AttachedUri> = emptyList(),
+    ) {
         val currentStream = repo.streamDao.findByUuid(chatId)
         if (currentStream == null) { messageDeletion.showActionError(R.string.chat_send_unavailable); return }
         if (currentStream.encryption) {
@@ -664,10 +724,11 @@ class ChatDialogViewModel(
             } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { }
             return
         }
+        val submittedText = mentions.text
         val userId = repo.currentUser.value?.uuid
         val uuid: Uuid = Uuid.random()
         val timestamp = WorkspaceDateTime.apiTimestamp()
-        var newMessage = MessageUIO(
+        val newMessage = MessageUIO(
             uuid.toString(),
             timestamp,
             timestamp,
@@ -680,36 +741,34 @@ class ChatDialogViewModel(
             emptyMap(),
             false
         )
-        repo.addPendingMessage(newMessage)
-        possibleMessage = newMessage
-        mentions.setText("")
-        _uriList.update { emptyList() }
+        if (queue) {
+            if (!withContext(Dispatchers.IO) { repo.queueText(newMessage) }) {
+                messageDeletion.showActionError(R.string.chat_send_unavailable)
+                return
+            }
+        } else {
+            repo.addPendingMessage(newMessage)
+            possibleMessage = newMessage
+            val response = client.performRequest(SendMessageRequest(chatId, topicUuid, messageText, newMessage.uuid), repo.serverId)
+            possibleMessage = null
+            if (response !is ApiResult.Success) {
+                repo.removeMessage(newMessage.uuid)
+                messageDeletion.showActionError(R.string.chat_send_unavailable)
+                return
+            }
+            repo.reconcileSentMessage(newMessage.uuid, newMessage.copy(
+                uuid = response.value.uuid, topicUuid = response.value.topicUuid,
+            ))
+        }
+        if (mentions.text == submittedText) mentions.setText("")
+        _uriList.update { current -> current - submittedAttachments }
         editingMessage = null
         _editingMessageBackupText.value = null
         _currentQuotedMessage.update { null }
         _quotedMessages.update { emptyList() }
-        val sendMessageRequest = SendMessageRequest(
-            chatId,
-            topicUuid,
-            messageText
-        )
-        val response = client.performRequest(sendMessageRequest)
-        when (response) {
-            is ApiResult.Success -> {
-                // The WebSocket event can arrive before this HTTP response.
-                // Replace the optimistic snapshot instead of mutating its key.
-                repo.reconcileSentMessage(newMessage.uuid, newMessage.copy(
-                    uuid = response.value.uuid,
-                    topicUuid = response.value.topicUuid,
-                ))
-                deleteCurrentTopicDraftIfNeeded()
-                possibleMessage = null
-            }
-
-            is ApiResult.Error -> {
-
-            }
-        }
+        // The text is durable now. Let the user compose again while delivery runs.
+        if (queue) viewModelScope.launch(Dispatchers.IO) { repo.flushOutbox() }
+        else deleteCurrentTopicDraftIfNeeded()
     }
 
     suspend fun deleteCurrentTopicDraftIfNeeded() {
@@ -789,65 +848,82 @@ class ChatDialogViewModel(
     }
 
     suspend fun loadLatestMessages() {
+        retryAnchor = null
         _historyQueryState.value = QueryState.Loading
-        _historyQueryState.value = when (val response = repo.loadConversationPage(chatId, topicUuid)) {
-            is ApiResult.Error -> {
-                // A reconnect or a stream removal can supersede an in-flight response.
-                if (response.error.code == "HISTORY_RESPONSE_OBSOLETE") QueryState.Idle
+        headAtRequest = topicHead.first()
+        var response = repo.loadConversationPage(chatId, topicUuid)
+        // Inbox navigation can carry an anchor which has moved behind a full page.
+        // Ordinary opens never walk older pages on their own.
+        if (unreadJumpPending) {
+            var backfilled = 0
+            while (response is ApiResult.Success) {
+                val marker = repo.historyWindow(chatId, topicUuid).unreadMarker(backfilled) ?: break
+                if (topicMessages.first().any { it.uuid == firstUnreadMessageUuid }) break
+                response = repo.loadConversationPage(chatId, topicUuid, pageMarker = marker)
+                backfilled++
+            }
+            if (response is ApiResult.Success) {
+                // Room can commit an older page before the presentation collector sees it.
+                // Keep the initial scroll and read receipts behind that projection. If the
+                // target disappears in the meantime, allow the normal unread fallback.
+                combine(topicMessages, streamTopicMessages) { rows, rendered ->
+                    rows.none { it.uuid == firstUnreadMessageUuid } ||
+                        rendered["$chatId.$topicUuid"].orEmpty().any { it.uuid == firstUnreadMessageUuid }
+                }.first { it }
+                unreadJumpPending = false
+            }
+        }
+        _historyQueryState.value = when (response) {
+            is ApiResult.Error -> if (response.error.code == "HISTORY_RESPONSE_OBSOLETE") QueryState.Idle
                 else QueryState.Error(response.error.message)
-            }
-            is ApiResult.Success -> {
-                if (firstUnreadMessageUuid == null) {
-                    val lastMessage = response.value.maxWithOrNull(
-                        compareBy<MessageUIO> { WorkspaceDateTime.parse(it.createdAt) }.thenBy { it.uuid }
-                    )
-                    if (lastMessage != null) markMessagesReadUpTo(lastMessage.uuid)
-                }
-                QueryState.Success
-            }
+            is ApiResult.Success -> QueryState.Success
         }
     }
 
     suspend fun loadNextMessages(anchor: MessageUIO?) {
-        if (anchor == null) return
-        repo.loadConversationPage(chatId, topicUuid, pageMarker = anchor.uuid)
-    }
-
-    suspend fun markMessagesReadUpTo(messageUuid: String) {
-        val markMessagesReadResponse = client.performRequest(MarkMessagesReadUpToRequest(messageUuid))
-        when(markMessagesReadResponse) {
-            is ApiResult.Success -> {
-
-            }
-
-            is ApiResult.Error -> {
-
-            }
+        if (anchor == null || anchor.topicUuid != topicUuid || anchor.streamUuid != chatId ||
+            repo.historyWindow(chatId, topicUuid).endReached) return
+        val marker = if (repo.outbox.value.any { it.id == anchor.uuid }) {
+            repo.historyWindow(chatId, topicUuid).oldest?.uuid ?: return
+        } else anchor.uuid
+        val response = repo.loadConversationPage(chatId, topicUuid, pageMarker = marker)
+        if (response is ApiResult.Error && response.error.code != "HISTORY_RESPONSE_OBSOLETE") {
+            retryAnchor = anchor
+            _historyQueryState.value = QueryState.Error(response.error.message)
+        } else if (retryAnchor != null) {
+            retryAnchor = null
+            _historyQueryState.value = QueryState.Success
         }
     }
+
+    suspend fun markMessagesReadUpTo(messageUuid: String) = sendRead(messageUuid, upTo = true)
 
     suspend fun onMessagesVisible(newlyVisible: List<String>) {
-        val messages = streamTopicMessages.value["${chatId}.${topicUuid}"]
-        if (messages != null) {
-            for (messageUuid in newlyVisible) {
-                val message = messages.firstOrNull { it.uuid == messageUuid }
-                if (message != null && !message.read) {
-                    markMessageRead(messageUuid)
-                }
-            }
+        val messages = streamTopicMessages.value["$chatId.$topicUuid"].orEmpty()
+        val visible = newlyVisible.toSet()
+        for (message in messages) {
+            if (message.uuid in visible && !message.read && !message.isOwn) markMessageRead(message.uuid)
         }
     }
 
-    suspend fun markMessageRead(messageUuid: String) {
-        val markMessagesReadResponse = client.performRequest(MarkMessagesReadRequest(messageUuid))
-        when(markMessagesReadResponse) {
-            is ApiResult.Success -> {
-                repo.notificationRead()
-            }
+    suspend fun markMessageRead(messageUuid: String) = sendRead(messageUuid, upTo = false)
 
-            is ApiResult.Error -> {
-
-            }
+    private suspend fun sendRead(messageUuid: String, upTo: Boolean) = withContext(Dispatchers.IO) {
+        if (repo.outbox.value.any { it.id == messageUuid }) return@withContext
+        val server = userViewModel.getServer(repo.serverId)
+            ?.takeIf { repo.matchesServerConfiguration(it) && !it.needsToRelogin } ?: return@withContext
+        val owner = repo.currentUser.value?.uuid
+        fun current() = eventsRepositoryStore.get(repo.serverId) === repo &&
+            userViewModel.selectedServerId.value == repo.serverId && repo.currentUser.value?.uuid == owner
+        if (!current()) return@withContext
+        if (upTo) {
+            client.performRequest(MarkMessagesReadUpToRequest(messageUuid), repo.serverId, server)
+            return@withContext
+        }
+        val response = client.performRequest(MarkMessagesReadRequest(messageUuid), repo.serverId, server)
+        if (response is ApiResult.Success && current() && userViewModel.getServer(repo.serverId) == server) {
+            repo.messageDao.acknowledgeRead(messageUuid, chatId, topicUuid)
+            repo.notificationRead()
         }
     }
 
@@ -1090,4 +1166,12 @@ class AttachmentStorage(
             is ApiResult.Error -> result
         }
     }
+}
+
+/** One instance per resumed viewport. Successful reads survive in Room, failures may retry on resume. */
+internal class VisibleReadAttempts {
+    private val attempted = mutableSetOf<String>()
+
+    fun settled(previous: Set<String>, current: Set<String>, scrolling: Boolean): List<String> =
+        if (scrolling || previous != current) emptyList() else current.filter { attempted.add(it) }
 }

@@ -54,7 +54,6 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import coil3.compose.AsyncImage
-import coil3.compose.AsyncImagePainter
 import coil3.network.NetworkHeaders
 import coil3.network.httpHeaders
 import coil3.request.ImageRequest
@@ -62,6 +61,7 @@ import dev.jeziellago.compose.markdowntext.MarkdownText
 import kotlinx.coroutines.launch
 import com.exordos.workspace.data.WorkspaceDateTime
 import com.exordos.workspace.ChatFlow
+import androidx.compose.ui.res.stringResource
 import com.exordos.workspace.R
 import com.exordos.workspace.data.UrnParser
 import com.exordos.workspace.data.remote.ApiError
@@ -86,7 +86,6 @@ fun TextMessageView(
     item: MessageUIO,
     viewModel: ChatDialogViewModel,
     navController: NavHostController,
-    onImageLoad: () -> Unit,
     onForwardMessage: ((MessageUIO) -> Unit)? = null,
     lockedPresentation: EncryptedChatPresentation.Locked? = null,
 ) {
@@ -113,6 +112,8 @@ fun TextMessageView(
             bottomEnd = 8.dp
         )
     }
+    val outgoing by viewModel.repo.outbox.collectAsStateWithLifecycle()
+    val pending = outgoing.firstOrNull { it.id == item.uuid }
     var menuExpanded by remember(item.uuid) { mutableStateOf(false) }
 
     Row(
@@ -258,15 +259,6 @@ fun TextMessageView(
                                                             onClick = { showFullscreen = true },
                                                             onLongClick = { menuExpanded = true },
                                                         ),
-                                                        onState = { state ->
-                                                            when (state) {
-                                                                is AsyncImagePainter.State.Success -> {
-                                                                    onImageLoad()
-                                                                }
-
-                                                                else -> Unit
-                                                            }
-                                                        }
                                                     )
                                                     if (showFullscreen) {
                                                         FullscreenZoomableImage(
@@ -315,9 +307,16 @@ fun TextMessageView(
                             }
                         }
                         Spacer(modifier = Modifier.widthIn(min = 20.dp))
-                        val messageTime = WorkspaceDateTime.formatTime(item.createdAt)
+                        val messageTime = when {
+                            pending == null -> WorkspaceDateTime.formatTime(item.createdAt)
+                            pending.failed -> stringResource(R.string.outbox_retry)
+                            else -> stringResource(R.string.outbox_pending)
+                        }
                         Text(
                             text = messageTime,
+                            modifier = if (pending?.failed == true) {
+                                Modifier.clickable { viewModel.repo.retryText(item.uuid) }
+                            } else Modifier,
                             color = if (encrypted) LocalWorkspaceColorsPalette.current.textHeaders
                                 else LocalWorkspaceColorsPalette.current.messageTimeColor,
                             fontSize = 14.sp,
@@ -359,7 +358,7 @@ fun TextMessageView(
                             onSelect = if (viewModel.canSelectMessage(item)) {
                                 { viewModel.startMessageSelection(item) }
                             } else null,
-                            onEdit = if (item.isOwn) {
+                            onEdit = if (item.isOwn && pending == null) {
                                 { viewModel.onEditMessageClicked(item) }
                             } else null,
                         )
