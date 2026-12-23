@@ -39,6 +39,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasAnyAncestor
@@ -1010,7 +1011,12 @@ class EncryptedConversationUiTest {
                     imeVisible = ViewCompat.getRootWindowInsets(decor)?.isVisible(WindowInsetsCompat.Type.ime()) == true
                     decor.getWindowVisibleDisplayFrame(visibleWindow)
                 }
-                val bounds = compose.onNodeWithContentDescription(description).fetchSemanticsNode().boundsInWindow
+                val button = compose.onAllNodes(hasContentDescription(description)).fetchSemanticsNodes().singleOrNull()
+                if (button == null) {
+                    previous = null
+                    return@waitUntil false
+                }
+                val bounds = button.boundsInWindow
                 val now = SystemClock.uptimeMillis()
                 reachable = bounds.left >= visibleWindow.left && bounds.right <= visibleWindow.right &&
                     bounds.top >= visibleWindow.top && bounds.bottom <= visibleWindow.bottom
