@@ -22,6 +22,9 @@ import androidx.navigation.compose.rememberNavController
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.exordos.workspace.R
 import com.exordos.workspace.data.ChatSortMode
+import com.exordos.workspace.data.remote.dto.MessageResponse
+import com.exordos.workspace.data.remote.dto.MessageResponsePayload
+import com.exordos.workspace.data.uio.toUio
 import com.exordos.workspace.data.WorkspaceDateTime
 import com.exordos.workspace.data.uio.FolderItemUIO
 import com.exordos.workspace.data.uio.TopicUIO
@@ -64,6 +67,30 @@ class ChatFolderNavigationTest {
         if (::model.isInitialized) withContext(Dispatchers.Main) { model.viewModelScope.cancel() }
         if (::account.isInitialized) account.close()
         if (::server.isInitialized) server.close()
+    }
+
+    @Test fun visibleReadChangesFolderAndStreamBadgesBeforeDelivery() {
+        openChat()
+        val repo = account.repo
+        runBlocking {
+            val stream = requireNotNull(repo.streamDao.findByUuid("work-channel"))
+            val topic = requireNotNull(repo.topicDao.findByUuid("topic"))
+            repo.updateStream(stream.copy(unreadCount = 5, activeUnreadCount = 5))
+            repo.updateTopic(topic.copy(unreadCount = 5, activeUnreadCount = 5))
+            repo.folderDao.upsert(FolderUIO("work", workTab, 5, "created", recent))
+            repo.folderItemDao.upsert(FolderItemUIO("item", "work", stream.uuid, "stream", 5,
+                activeUnreadCount = 5, passiveUnreadCount = 0))
+            repo.addMessages(listOf(MessageResponse("read-now", recent, recent, stream.uuid, topic.uuid, "person",
+                "peer", MessageResponsePayload("markdown", "Hello"), false, emptyMap(), false).toUio()))
+        }
+        compose.onNodeWithText(workTab).performClick()
+        assertFolder("work", workTab)
+        fun badges(value: String) = compose.onAllNodesWithText(value, useUnmergedTree = true)
+            .fetchSemanticsNodes().size >= 2
+        compose.waitUntil(5_000) { badges("5") }
+        repo.markVisibleRead("work-channel", "topic", setOf("read-now"))
+        compose.waitUntil(5_000) { badges("4") }
+        assertEquals(setOf("read-now"), runBlocking { repo.pendingReads.first() })
     }
 
     @Test fun topicRowsRespondToPreferenceChangesReadReceiptsAndCompletion() {
@@ -452,6 +479,9 @@ class ChatFolderNavigationTest {
             "updated_at":"$date","unread_count":0,"active_unread_count":0,
             "is_done":false,"is_default":true,"notification_mode":"default"}]"""
         server = LoopbackWorkspaceServer { request ->
+            if (request.path.endsWith("/actions/read/invoke")) {
+                return@LoopbackWorkspaceServer LoopbackWorkspaceServer.Response("{}", 503)
+            }
             val body = when {
                 request.path.endsWith("/server_settings/") ->
                     """{"email_auth_enabled":false,"realm_name":"Fixture","realm_url":"","realm_icon":"","meet_url":""}"""

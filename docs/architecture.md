@@ -187,8 +187,35 @@ The following observable behavior defines compatibility with the tg.3 prototype.
 - Opening from Inbox can require older pages to find the first unread row.
   The initial search loads up to four additional pages. Deeper messages
   remain available by scrolling. Receiving a page does not mark the topic read.
-  Only visible incoming unread rows in a resumed conversation qualify for individual acknowledgments.
-  Explicit read-through remains a separate action.
+  The conversation must be resumed and stationary. Only incoming unread
+  messages visible across consecutive frames qualify. Encrypted placeholders
+  qualify only after decryption. Explicit read-through remains a separate action.
+- Room schema 4 adds a read queue without rewriting history or drafts. An entry
+  records the owner and message identifiers, active or passive classification,
+  delivery status and optional mutation ID. The connection and project select
+  the database. The repository retries transient errors after leaving the
+  conversation and resumes on reconnect, verification or catalog load. Changing
+  users clears the old catalog but preserves undelivered reads for that owner.
+  Each POST targets a single message. Journal admission starts status polling.
+  A matching read response, event, history row or applied mutation confirms
+  the stored bit.
+- The conversation and Inbox treat pending messages as read immediately.
+  The list projects pending changes over server totals, independently tracking
+  whether topic and stream counters already include each read. If a counter
+  drops before an individual receipt arrives, the client checks pending IDs.
+  Another device may have read a different message in the same topic. Confirmed rows
+  remain until both counters catch up. Each catalog request covers only the
+  confirmations that preceded it. A bounded post-confirmation lookup supplies
+  authoritative counts for live events with confirmed reads still affecting
+  the badge. Once both projections have settled, a possible replay that raises
+  the count without a new unread head also triggers verification. If the
+  lookup fails, keep the live counts without retiring outstanding reads.
+  Inbox, forwarding, drafts, push and encrypted chat topic requests use the
+  same pre-request confirmation snapshot as the full catalog.
+  Stream and topic notification changes reclassify outstanding reads, including
+  topic overrides. A permanent refusal removes just that pending entry.
+  The workspace badge counts each
+  non-archived stream once across all folders.
 - Follow new messages at the bottom. While the reader is browsing older
   messages, keep the visible position. Resume following after returning to the
   bottom. The encrypted chat uses the same ordering and scroll rules. The
@@ -198,12 +225,12 @@ The following observable behavior defines compatibility with the tg.3 prototype.
 The package name, account storage,
 push registration, key storage, Workspace HTTP API and event transport are
 unchanged. A fallback build needs the same signing identity and package,
-and a higher version code. It must support Room schema 3 to open a migrated
+and a higher version code. It must support Room schema 4 to open a migrated
 cache. The previous client cannot display or drain the
 encrypted outbox. Its per-connection logout also leaves those entries in
 storage. Returning to an outbox-aware build can resume delivery for the same
-verified account. Drain pending sends and conditional draft cleanup before
-testing a fallback built with schema 3 support. A general rollback with pending
+verified account. Drain pending sends, reads and conditional draft cleanup before
+testing a fallback built with schema 4 support. A general rollback with pending
 work requires a build that still handles that queue.
 
 ## HTTP and authentication

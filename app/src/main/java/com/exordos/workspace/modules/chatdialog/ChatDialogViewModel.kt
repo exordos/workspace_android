@@ -50,12 +50,11 @@ import com.exordos.workspace.data.remote.WorkspaceAPIClient
 import com.exordos.workspace.data.remote.dto.AddMessageReactionRequest
 import com.exordos.workspace.data.remote.dto.DeleteDraftRequest
 import com.exordos.workspace.data.remote.dto.DeleteMessageRequest
+import com.exordos.workspace.data.remote.dto.MarkMessagesReadUpToRequest
 import com.exordos.workspace.data.uio.DraftUIO
 import com.exordos.workspace.data.uio.FolderItemUIO
 import com.exordos.workspace.data.remote.dto.parseCanonicalUuid
 import com.exordos.workspace.data.remote.dto.EditMessageRequest
-import com.exordos.workspace.data.remote.dto.MarkMessagesReadRequest
-import com.exordos.workspace.data.remote.dto.MarkMessagesReadUpToRequest
 import com.exordos.workspace.data.uio.MessageElement
 import com.exordos.workspace.data.uio.MessageReactionUIO
 import com.exordos.workspace.data.uio.MessageUIO
@@ -105,7 +104,7 @@ class ChatDialogViewModel(
         val userFolders = folders.filter { it.systemType != "all" }
         if (userFolders.isEmpty()) flowOf(emptyMap())
         else combine(userFolders.map { folder ->
-            repo.folderItemDao.observeFolderItems(folder.uuid).map { folder.uuid to it }
+            repo.folderItems(folder.uuid).map { folder.uuid to it }
         }) { it.toMap() }
     }
 
@@ -157,10 +156,13 @@ class ChatDialogViewModel(
     }
     fun clearEncryptedError() = encryptionRuntime.clearError()
 
+    internal val pendingReads = repo.pendingReads.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
+
     val streamTopicMessages: StateFlow<Map<String, List<MessageUIO>>> = combine(
-        topicMessages, encryptedPresentations,
-    ) { messages, presentations ->
-        val presented = messages.map { message ->
+        topicMessages, encryptedPresentations, pendingReads,
+    ) { messages, presentations, pending ->
+        val presented = messages.map { stored ->
+            val message = if (stored.uuid in pending) stored.copy(read = true) else stored
             val presentation = presentations[message.uuid]
             if (presentation is EncryptedChatPresentation.Text)
                 message.copy(payload = MessagePayloadUIO("markdown", presentation.text), originalEncryptedPayload = message.payload.copy())
@@ -896,35 +898,22 @@ class ChatDialogViewModel(
         }
     }
 
-    suspend fun markMessagesReadUpTo(messageUuid: String) = sendRead(messageUuid, upTo = true)
-
-    suspend fun onMessagesVisible(newlyVisible: List<String>) {
-        val messages = streamTopicMessages.value["$chatId.$topicUuid"].orEmpty()
-        val visible = newlyVisible.toSet()
-        for (message in messages) {
-            if (message.uuid in visible && !message.read && !message.isOwn) markMessageRead(message.uuid)
-        }
-    }
-
-    suspend fun markMessageRead(messageUuid: String) = sendRead(messageUuid, upTo = false)
-
-    private suspend fun sendRead(messageUuid: String, upTo: Boolean) = withContext(Dispatchers.IO) {
+    suspend fun markMessagesReadUpTo(messageUuid: String) = withContext(Dispatchers.IO) {
         if (repo.outbox.value.any { it.id == messageUuid }) return@withContext
         val server = userViewModel.getServer(repo.serverId)
             ?.takeIf { repo.matchesServerConfiguration(it) && !it.needsToRelogin } ?: return@withContext
-        val owner = repo.currentUser.value?.uuid
-        fun current() = eventsRepositoryStore.get(repo.serverId) === repo &&
-            userViewModel.selectedServerId.value == repo.serverId && repo.currentUser.value?.uuid == owner
-        if (!current()) return@withContext
-        if (upTo) {
+        if (eventsRepositoryStore.get(repo.serverId) === repo && userViewModel.selectedServerId.value == repo.serverId) {
             client.performRequest(MarkMessagesReadUpToRequest(messageUuid), repo.serverId, server)
-            return@withContext
         }
-        val response = client.performRequest(MarkMessagesReadRequest(messageUuid), repo.serverId, server)
-        if (response is ApiResult.Success && current() && userViewModel.getServer(repo.serverId) == server) {
-            repo.messageDao.acknowledgeRead(messageUuid, chatId, topicUuid)
-            repo.notificationRead()
+    }
+
+    fun onMessagesVisible(newlyVisible: List<String>) {
+        val messages = streamTopicMessages.value["$chatId.$topicUuid"].orEmpty()
+        val visible = newlyVisible.toSet()
+        val eligible = messages.filter {
+            it.uuid in visible && !it.read && !it.isOwn && it.payload.kind != "e2ee"
         }
+        repo.markVisibleRead(chatId, topicUuid, eligible.mapTo(hashSetOf()) { it.uuid })
     }
 
     suspend fun onReactionTap(messageUuid: String, emoji: String) {

@@ -20,6 +20,12 @@ data class FolderUIO(
 
 @Dao
 interface FolderDao {
+    @Query("SELECT * FROM FolderUIO")
+    suspend fun loadFolders(): List<FolderUIO>
+
+    @Query("UPDATE FolderUIO SET unreadCount = MAX(0, unreadCount + :delta) WHERE uuid = :folder")
+    suspend fun adjust(folder: String, delta: Int)
+
 
     @Query("DELETE FROM FolderUIO WHERE uuid = :uuid")
     suspend fun deleteByUuid(uuid: String)

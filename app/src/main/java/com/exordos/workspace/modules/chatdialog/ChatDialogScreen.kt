@@ -69,6 +69,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -344,6 +345,10 @@ fun ChatDialogScreen(
         }
     }
 
+    // A locked bubble can become readable without any layout change.
+    val unreadRows by rememberUpdatedState(remember(messages) {
+        messages.orEmpty().filter { !it.isOwn && !it.read && it.payload.kind != "e2ee" }.mapTo(hashSetOf()) { it.uuid }
+    })
     LaunchedEffect(listState, hasDoneInitialScroll, notificationLifecycle, readAttempts) {
         if (notificationLifecycle != Lifecycle.State.RESUMED || !hasDoneInitialScroll) {
             if (pushEnabled) withContext(Dispatchers.IO) { WorkspacePushNotifications(notificationContext).visibility(notificationOwner, viewModel.repo.serverId, emptySet()) }
@@ -357,15 +362,15 @@ fun ChatDialogScreen(
                     info.offset + info.size > layout.viewportStartOffset) info.key as? String else null
             }.toSet()
         }
-        snapshotFlow { visibleKeys() to listState.isScrollInProgress }.collect { (visible, scrolling) ->
+        snapshotFlow { Triple(visibleKeys(), listState.isScrollInProgress, unreadRows) }.collect { (visible, scrolling, unread) ->
             if (pushEnabled) withContext(Dispatchers.IO) {
                 WorkspacePushNotifications(notificationContext).visibleMessages(notificationOwner, viewModel.repo.serverId,
                     viewModel.userViewModel.selectedServer.value?.projectUuid, viewModel.repo.currentUser.value?.uuid, visible)
             }
             if (scrolling) return@collect
             withFrameNanos { }
-            val settled = attempts.settled(visible, visibleKeys(), listState.isScrollInProgress)
-            if (settled.isNotEmpty()) launch { viewModel.onMessagesVisible(settled) }
+            val settled = attempts.settled(visible.intersect(unread), visibleKeys().intersect(unreadRows), listState.isScrollInProgress)
+            if (settled.isNotEmpty()) viewModel.onMessagesVisible(settled)
         }
     }
 

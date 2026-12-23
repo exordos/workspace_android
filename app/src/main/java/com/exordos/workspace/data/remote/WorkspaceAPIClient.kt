@@ -229,7 +229,7 @@ class WorkspaceAPIClient(
                     ApiResult.Success(finalResponseString as Response)
                 } else {
                     val response = json.decodeFromString<Response>(responseString)
-                    ApiResult.Success(response)
+                    ApiResult.Success(response, httpResponse.headers["X-Workspace-Mutation-Id"])
                 }
             } else if (
                 httpResponse.status.value == 401 &&
@@ -257,7 +257,7 @@ class WorkspaceAPIClient(
                         ApiResult.Success(finalResponseString as Response)
                     } else {
                         val response = json.decodeFromString<Response>(responseString)
-                        ApiResult.Success(response)
+                        ApiResult.Success(response, httpResponseAfterRefresh.headers["X-Workspace-Mutation-Id"])
                     }
                 } else {
                     val responseString: String = httpResponseAfterRefresh.body()
@@ -589,7 +589,7 @@ data class ResponseStatusError (
 )
 
 sealed class ApiResult<out R, out E> {
-    data class Success<R>(val value: R) : ApiResult<R, Nothing>()
+    data class Success<R>(val value: R, val mutationId: String? = null) : ApiResult<R, Nothing>()
     data class Error<E>(val error: E) : ApiResult<Nothing, E>()
 }
 

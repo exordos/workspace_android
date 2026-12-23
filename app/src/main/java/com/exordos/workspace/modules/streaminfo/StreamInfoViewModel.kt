@@ -76,7 +76,7 @@ class StreamInfoViewModel(
         commit = { _, mode ->
             stream.value?.let {
                 viewModelScope.launch {
-                    repo.updateStream(it.copy(notificationMode = mode))
+                    repo.editStream(it.uuid) { row -> row.copy(notificationMode = mode) }
                 }
             }
         },
@@ -94,12 +94,9 @@ class StreamInfoViewModel(
             // Metadata edits must not roll a concurrently rotated key back to an older response.
             stream.value?.let { current ->
                 viewModelScope.launch {
-                    repo.updateStream(
-                        current.copy(
-                            name = response.name, description = response.description,
-                            updatedAt = response.updatedAt
-                        )
-                    )
+                    repo.editStream(current.uuid) { row ->
+                        row.copy(name = response.name, description = response.description, updatedAt = response.updatedAt)
+                    }
                 }
             }
         },

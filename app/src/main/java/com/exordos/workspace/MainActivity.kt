@@ -39,7 +39,10 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.exordos.workspace.modules.chatchannels.UnreadBadge
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffold
@@ -428,6 +431,9 @@ fun WorkspaceApp(
     val currentUser = key(selectedServer?.id) {
         currentUserRepository?.currentUser?.collectAsState()?.value
     }
+    val workspaceUnread = key(currentUserRepository, currentUser?.uuid) {
+        if (currentUser == null) 0 else currentUserRepository?.workspaceUnread?.collectAsStateWithLifecycle(0)?.value ?: 0
+    }
     val accessToken by user.accessToken.collectAsState()
     val avatarAccessToken = selectedServer?.id?.let(user::getTokens)?.accessToken
         ?.takeIf { it == accessToken }
@@ -486,7 +492,7 @@ fun WorkspaceApp(
                 item(
                     icon = {
                         DestinationIcon(destination, avatarUser, selectedServer?.baseUrl.orEmpty(),
-                            avatarAuthHeaders, avatarSize = 28.dp, contentDescription = destination.title)
+                            avatarAuthHeaders, workspaceUnread, avatarSize = 28.dp, contentDescription = destination.title)
                     },
                     selected = destination.route == currentRoute,
                     onClick = { selectDestination(destination) }
@@ -569,7 +575,7 @@ fun WorkspaceApp(
                                 contentAlignment = Alignment.Center,
                             ) {
                                 DestinationIcon(destination, avatarUser, selectedServer?.baseUrl.orEmpty(),
-                                    avatarAuthHeaders, avatarSize = 32.dp, iconSize = 24.dp,
+                                    avatarAuthHeaders, workspaceUnread, avatarSize = 32.dp, iconSize = 24.dp,
                                     tint = if (selected) Color.White else Color(0xFF757575), contentDescription = null)
                             }
                         }
@@ -587,6 +593,7 @@ private fun DestinationIcon(
     profile: UserUIO?,
     baseUrl: String,
     authHeaders: List<AuthHeader>,
+    workspaceUnread: Int,
     avatarSize: Dp,
     iconSize: Dp = 24.dp,
     tint: Color = LocalContentColor.current,
@@ -598,6 +605,10 @@ private fun DestinationIcon(
             Modifier.size(avatarSize).then(if (avatarDescription != null) Modifier.semantics {
                 this.contentDescription = avatarDescription
             } else Modifier), initialFontSize = 16.sp)
+    } else if (destination == Chat && workspaceUnread > 0) {
+        BadgedBox(badge = { UnreadBadge(workspaceUnread, 0) }) {
+            Icon(painterResource(destination.icon), contentDescription, Modifier.size(iconSize), tint = tint)
+        }
     } else {
         Icon(painterResource(destination.icon), contentDescription, Modifier.size(iconSize), tint = tint)
     }

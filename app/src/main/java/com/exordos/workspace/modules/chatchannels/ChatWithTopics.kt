@@ -190,7 +190,7 @@ private fun FolderChatList(
     val currentChats by rememberUpdatedState(chats)
     val locale = LocalConfiguration.current.locales[0]
     val ordered by remember(repo, folderId, mode, locale) {
-        combine(snapshotFlow { currentChats }, repo.folderItemDao.observeFolderItems(folderId)) { rows, items ->
+        combine(snapshotFlow { currentChats }, repo.folderItems(folderId)) { rows, items ->
             orderFolder(rows, items, folderId == ALL_CHATS_FOLDER_UUID, mode, locale)
         }.flowOn(Dispatchers.Default)
     }.collectAsStateWithLifecycle(initialValue = null)

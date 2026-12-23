@@ -30,7 +30,18 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawOutline
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -89,6 +100,8 @@ fun TextMessageView(
     onForwardMessage: ((MessageUIO) -> Unit)? = null,
     lockedPresentation: EncryptedChatPresentation.Locked? = null,
 ) {
+    val pendingReads by viewModel.pendingReads.collectAsStateWithLifecycle()
+    val awaitingRead = item.uuid in pendingReads && !item.isOwn && lockedPresentation == null
     val encrypted = lockedPresentation != null || item.originalEncryptedPayload != null
     val quotedMessages by viewModel.quotedMessages.collectAsState()
     val deletingMessageUuids by viewModel.deletingMessageUuids.collectAsStateWithLifecycle()
@@ -201,6 +214,7 @@ fun TextMessageView(
                                 else LocalWorkspaceColorsPalette.current.messageBackground,
                                 shape = bubbleShape
                             )
+                            .readHighlight(awaitingRead, bubbleShape)
                             .then(if (lockedPresentation == null) Modifier.combinedClickable(
                                 onClick = {},
                                 onLongClick = { menuExpanded = true },
@@ -210,6 +224,7 @@ fun TextMessageView(
                         Column(
                             horizontalAlignment = Alignment.Start,
                             modifier = Modifier
+                                .then(if (awaitingRead) Modifier.testTag("read-pending-${item.uuid}") else Modifier)
                                 .weight(2f, fill = false)
                         ) {
                             val defaultName = if (item.isOwn) "Я" else "Собеседник"
@@ -494,4 +509,22 @@ sealed interface FileUiState {
     data object Loading : FileUiState
     data class Ready(val attachment: LocalAttachment) : FileUiState
     data class Error(val message: String) : FileUiState
+}
+
+
+@Composable
+internal fun Modifier.readHighlight(pending: Boolean, shape: Shape): Modifier {
+    if (!pending) return this
+    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
+    if (lifecycle != Lifecycle.State.RESUMED) return this
+    val accent = LocalWorkspaceColorsPalette.current.noticeBase
+    val pulse = rememberInfiniteTransition(label = "Pending read").animateFloat(
+        initialValue = 0f, targetValue = 0.2f,
+        animationSpec = infiniteRepeatable(tween(800, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "Read highlight",
+    )
+    return drawWithCache {
+        val outline = shape.createOutline(size, layoutDirection, this)
+        onDrawBehind { drawOutline(outline, accent, alpha = pulse.value) }
+    }
 }

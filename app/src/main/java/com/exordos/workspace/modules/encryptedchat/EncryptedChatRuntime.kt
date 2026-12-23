@@ -257,11 +257,12 @@ class EncryptedChatRuntime internal constructor(
         defaultTopic = target.defaultTopicUuid?.takeIf { it.isNotBlank() }
             ?: repo.topicDao.observeTopics(streamId).first().firstOrNull { it.isDefault }?.uuid
         if (defaultTopic == null) {
+            val topicReads = repo.confirmedReadIds()
             when (val response = client.performRequest(confirmed.pin(TopicsRequest(listOf(streamId))), serverId, captured)) {
                 is ApiResult.Success -> {
                     requireBound(confirmed)
                     val topics = response.value.filter { it.streamUuid == streamId }
-                    repo.setInitialTopics(topics)
+                    repo.setInitialTopics(topics, topicReads)
                     defaultTopic = topics.firstOrNull { it.isDefault }?.uuid
                 }
                 is ApiResult.Error -> throw EncryptedChatException(EncryptedChatFailure.UNAVAILABLE)
@@ -277,7 +278,7 @@ class EncryptedChatRuntime internal constructor(
                     requireBound(confirmed)
                     val current = stream.value ?: throw EncryptedChatException(EncryptedChatFailure.STALE)
                     val updated = current.copy(currentEncryptionKeyUuid = keyUuid)
-                    repo.updateStream(updated)
+                    repo.editStream(current.uuid) { it.copy(currentEncryptionKeyUuid = keyUuid) }
                     requireBound(confirmed)
                     stream.compareAndSet(current, updated)
                 }
