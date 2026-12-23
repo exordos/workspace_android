@@ -133,6 +133,7 @@ fun StreamInfoView(
                     baseUrl = baseUrl,
                     authHeaders = authHeaders,
                     memberOnly = true,
+                    channelScope = viewModel.repo.avatarScope(current),
                 )
             }
             item {

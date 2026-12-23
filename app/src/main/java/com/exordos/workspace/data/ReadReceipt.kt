@@ -71,6 +71,9 @@ internal interface ReadReceiptDao {
     @Query("DELETE FROM ReadReceipt WHERE owner = :owner AND stream = :stream")
     suspend fun removeStream(owner: String, stream: String)
 
+    @Query("DELETE FROM ReadReceipt WHERE owner = :owner AND stream = :stream AND topic = :topic")
+    suspend fun removeTopic(owner: String, stream: String, topic: String)
+
     @Query("DELETE FROM ReadReceipt WHERE confirmed = 1")
     suspend fun clearSettledCatalog()
 }

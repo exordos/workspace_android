@@ -39,7 +39,7 @@ class EventsRepositoryStore(
     @Synchronized
     fun startAllRepos() {
         repos.keys.forEach {
-            repos[it]?.loadServerSettings()
+            repos[it]?.onForeground()
         }
     }
 

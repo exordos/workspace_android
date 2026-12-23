@@ -18,7 +18,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
@@ -29,9 +28,6 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import coil3.compose.AsyncImage
-import coil3.network.NetworkHeaders
-import coil3.network.httpHeaders
-import coil3.request.ImageRequest
 import com.exordos.workspace.data.uio.MessageElement
 import com.exordos.workspace.R
 import com.exordos.workspace.data.uio.MessageUIO
@@ -132,7 +128,7 @@ private fun MessageQuoteContent(
         elements.forEach { budgeted ->
             when (val element = budgeted.element) {
                 is MessageElement.Image -> QuotedMessageImage(element, viewModel)
-                is MessageElement.File -> FileAttachmentRow(element, viewModel, onOpenFile = {})
+                is MessageElement.File -> FileAttachmentRow(element, viewModel)
                 is MessageElement.Quote -> QuotedMessagePartView(
                     element.uuid, isOwn, viewModel, navController,
                     element.displayName, visitedQuoteUuids, budgeted.quoteBudget, element.text.takeIf { it.isNotEmpty() },
@@ -187,13 +183,7 @@ internal fun MessageQuoteCard(
 
 @Composable
 private fun QuotedMessageImage(element: MessageElement.Image, viewModel: ChatDialogViewModel) {
-    val baseUrl by viewModel.userViewModel.baseUrl.collectAsStateWithLifecycle(initialValue = "")
-    val headers = NetworkHeaders.Builder().apply {
-        viewModel.client.authHeaders().forEach { set(it.title, it.value) }
-    }.build()
-    val request = ImageRequest.Builder(LocalContext.current)
-        .data("$baseUrl/api/workspace/v1/messenger/files/${element.uuid}/actions/download")
-        .httpHeaders(headers).build()
+    val request = attachmentImage(viewModel, element.uuid) ?: return
     var fullscreen by remember(element.uuid) { mutableStateOf(false) }
     AsyncImage(
         model = request, contentDescription = element.fileName,

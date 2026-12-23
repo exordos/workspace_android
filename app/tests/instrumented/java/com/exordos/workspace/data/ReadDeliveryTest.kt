@@ -15,12 +15,14 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -80,6 +82,173 @@ class ReadDeliveryTest {
         for (folder in listOf("all", "custom")) {
             assertEquals(active, repo.folderItems(folder).first().single().activeUnreadCount)
         }
+    }
+
+    @Test fun verifiedStreamCountersSurviveLocalRenameAndKeyRotation() = runBlocking {
+        val lookup = CountDownLatch(1)
+        val requests = AtomicInteger()
+        open {
+            requests.incrementAndGet()
+            lookup.countDown()
+            check(gate.await(4, TimeUnit.SECONDS))
+            catalog(it.path, 6, head = null)
+        }
+        repo.addMessages(listOf(message("one", true).toUio()))
+        val event = Stream("stream", 7, 6, 1, now, "Channel", false, 0,
+            notificationMode = "mentions_only", encryption = true)
+        repo.didReceiveStreamEvent(Json.encodeToString(event), "updated")
+        try {
+            assertTrue(lookup.await(5, TimeUnit.SECONDS))
+            repo.editStream(stream.uuid) { it.copy(name = "Renamed", description = "Edited") }
+            repo.editStream(stream.uuid) { it.copy(currentEncryptionKeyUuid = "rotated") }
+            assertEquals(5, repo.streamDao.findByUuid(stream.uuid)!!.unreadCount)
+        } finally {
+            gate.countDown()
+        }
+        val saved = withTimeout(5_000) {
+            repo.streams.first { it.singleOrNull()?.unreadCount == 6 }.single()
+        }
+        assertEquals(5, saved.activeUnreadCount)
+        assertEquals(1, saved.passiveUnreadCount)
+        assertEquals("Renamed", saved.name)
+        assertEquals("Edited", saved.description)
+        assertEquals("rotated", saved.currentEncryptionKeyUuid)
+        assertEquals(listOf(5, 5), repo.folders.first().map { it.unreadCount })
+        assertEquals(1, requests.get())
+    }
+
+    @Test fun verifiedTopicCountersDoNotRestoreADeletedMessagePointer() = runBlocking {
+        val lookup = CountDownLatch(1)
+        open {
+            lookup.countDown()
+            check(gate.await(4, TimeUnit.SECONDS))
+            catalog(it.path, 6, head = null)
+        }
+        repo.addMessages(listOf(message("one", true).toUio()))
+        val event = TopicsResponseData("topic", "Changed", 0, "stream", now, 7, 6, false, false, "one", "default")
+        repo.didReceiveTopicEvent(Json.encodeToString(event), "updated", 3, "generation")
+        try {
+            assertTrue(lookup.await(5, TimeUnit.SECONDS))
+            repo.removeMessage("one")
+            assertEquals(null, repo.topicDao.findByUuid("topic")!!.lastMessageUuid)
+        } finally {
+            gate.countDown()
+        }
+        val saved = withTimeout(5_000) {
+            repo.topics.first { it.singleOrNull()?.unreadCount == 6 }.single()
+        }
+        assertEquals(null, saved.lastMessageUuid)
+    }
+
+    @Test fun liveCounterVerificationDoesNotHoldTheNextEventOrOverwriteANewerTopic() = runBlocking {
+        val lookup = CountDownLatch(1)
+        open {
+            lookup.countDown()
+            check(gate.await(4, TimeUnit.SECONDS))
+            catalog(it.path, 7, head = null)
+        }
+        repo.addMessages(listOf(message("one", true).toUio()))
+        val event = TopicsResponseData("topic", "Changed", 0, "stream", now, 7, 6, false, false, null, "default")
+        val reader = launch(Dispatchers.IO) {
+            repo.didReceiveTopicEvent(Json.encodeToString(event), "updated", 3, "generation")
+            repo.didReceiveMessageEvent(Json.encodeToString(message("next")), "created")
+        }
+        try {
+            assertTrue(lookup.await(5, TimeUnit.SECONDS))
+            withTimeout(1_200) { repo.messages.first { rows -> rows.any { it.uuid == "next" } } }
+            assertEquals("Changed", repo.topicDao.findByUuid("topic")!!.name)
+            repo.didReceiveTopicEvent(Json.encodeToString(event.copy(name = "Newer", unreadCount = 3,
+                activeUnreadCount = 2, lastMessageUuid = "next")), "updated", 4, "generation")
+        } finally {
+            gate.countDown()
+            reader.join()
+        }
+        delay(300)
+        assertEquals("Newer", repo.topicDao.findByUuid("topic")!!.name)
+        assertEquals(3, repo.topicDao.findByUuid("topic")!!.unreadCount)
+    }
+
+    @Test fun cursorCommitsAfterTheWriteAndFolderRemovalIsIdempotent() = runBlocking {
+        open { error("Unexpected request") }
+        val invalid = """{"object_type":"topic","action":"deleted","epoch_version":3,"payload":{}}"""
+        repo.latestEpoch = 2
+        assertTrue(runCatching { repo.applyRealtimeFrame(Json.parseToJsonElement(invalid).jsonObject) }.isFailure)
+        assertEquals(2, repo.latestEpoch)
+        val frame = """{"object_type":"folder_item","action":"deleted","epoch_version":3,"payload":{"uuid":"custom"}}"""
+        repeat(2) { repo.applyRealtimeFrame(Json.parseToJsonElement(frame).jsonObject) }
+        assertEquals(3, repo.latestEpoch)
+        assertTrue(repo.folderItems("custom").first().isEmpty())
+        assertEquals(1, repo.folderItems("all").first().size)
+        assertEquals(0, repo.folders.first().single { it.uuid == "custom" }.unreadCount)
+    }
+
+    @Test fun realtimeFramesApplyBeforeAdvancingAndReplaysKeepFoldersAndFileKeysStable() = runBlocking {
+        open { error("Unexpected request") }
+        suspend fun frame(epoch: Int, type: String, action: String, payload: String) {
+            val text = """{"epoch_version":$epoch,"object_type":"$type","action":"$action","payload":$payload}"""
+            assertTrue(repo.applyRealtimeFrame(Json.parseToJsonElement(text).jsonObject))
+        }
+        val original = requireNotNull(repo.mediaKey("stream", "file"))
+        assertTrue(original != repo.mediaKey("other", "file"))
+        val file = """{"uuid":"file","hash":"v2","project_id":"project"}"""
+        frame(2, "file", "updated", file)
+        val changed = requireNotNull(repo.mediaKey("stream", "file"))
+        assertTrue(original != changed)
+        frame(3, "file", "deleted", file)
+        assertEquals(null, repo.mediaKey("stream", "file"))
+        frame(4, "file", "created", file)
+        assertEquals(changed, repo.mediaKey("stream", "file"))
+        repeat(2) { frame(5, "folder_item", "deleted", """{"uuid":"custom"}""") }
+        assertTrue(repo.folderItems("custom").first().isEmpty())
+        assertEquals(0, repo.folders.first().single { it.uuid == "custom" }.unreadCount)
+        assertEquals(5, repo.latestEpoch)
+        assertTrue(runCatching { frame(6, "topic", "read", "{}") }.isFailure)
+        assertEquals(5, repo.latestEpoch)
+    }
+
+    @Test fun batchReadOnlyMarksTheListedRowsForThisAccount() = runBlocking {
+        open { error("Unexpected request") }
+        val payload = """{"kind":"messages.read","project_id":"project","message_uuids":["one","two","one","missing"]}"""
+        repo.didReceiveMessageEvent(payload.replace(":\"project\"", ":\"other\""), "read")
+        assertFalse(repo.messageDao.findByUuid("one")!!.read)
+        repeat(2) { repo.didReceiveMessageEvent(payload, "read") }
+        assertTrue(repo.messageDao.findByUuid("one")!!.read)
+        assertTrue(repo.messageDao.findByUuid("two")!!.read)
+        assertFalse(repo.messageDao.findByUuid("quiet")!!.read)
+    }
+
+    @Test fun topicDeletionWinsOverLateHistoryAndCatalogWithoutRemovingSiblings() = runBlocking {
+        val started = CountDownLatch(1)
+        open {
+            started.countDown()
+            check(gate.await(10, TimeUnit.SECONDS))
+            LoopbackWorkspaceServer.Response(Json.encodeToString(listOf(message("late"))))
+        }
+        repo.addTopic(topic.copy(uuid = "sibling"))
+        repo.didReceiveMessageEvent(Json.encodeToString(message("one")), "created")
+        val response = launch(Dispatchers.IO) { repo.loadConversationPage("stream", "topic") }
+        assertTrue(started.await(5, TimeUnit.SECONDS))
+        repeat(2) {
+            repo.didReceiveTopicEvent("""{"uuid":"topic","stream_uuid":"stream"}""", "deleted")
+        }
+        gate.countDown()
+        response.join()
+        repo.setInitialTopics(listOf(topic))
+        repo.didReceiveMessageEvent(Json.encodeToString(message("replay")), "created")
+        assertEquals(listOf("sibling"), repo.topics.first().map { it.uuid })
+        assertTrue(repo.messageDao.loadConversation("stream", "topic").isEmpty())
+        assertEquals(0, repo.lastMessageDao.countObjects())
+        assertTrue(repo.streams.first().isNotEmpty())
+    }
+
+    @Test fun updatedReactionReplacesThePreviousEmojiAndMessage() = runBlocking {
+        open { error("Unexpected request") }
+        val payload = """{"uuid":"reaction","user_uuid":"reader","message_uuid":"one","emoji_name":"smile"}"""
+        repo.didReceiveReactionEvent(payload, "created")
+        repo.didReceiveReactionEvent(payload.replace("one", "two").replace("smile", "heart"), "updated")
+        val row = repo.userReactions.first().single()
+        assertEquals("two", row.messageUuid)
+        assertEquals("heart", row.emojiName)
     }
 
     @Test fun anotherDeviceReadingADifferentMessageCannotRetireTheLocalDebit() = runBlocking {
@@ -242,16 +411,17 @@ class ReadDeliveryTest {
         counts(0, 0)
         assertTrue(repo.db.readReceiptDao().entries(owner.uuid).isEmpty())
         // An older event follows both up-to-date snapshots, including on reconnect.
-        var pushed: Int? = null
-        repo.onPushTopicUpdated = { row, _, _ -> pushed = row.unreadCount }
+        val pushed = AtomicReference<Int>()
+        repo.onPushTopicUpdated = { row, _, _ -> pushed.set(row.unreadCount) }
         repo.didReceiveTopicEvent(Json.encodeToString(
             TopicsResponseData("topic", "Topic", 0, "stream", now, 1, 1, false, false, null, "default")
         ), "updated", 42, "generation")
         repo.didReceiveStreamEvent(Json.encodeToString(
             Stream("stream", 1, 1, 0, now, "Channel", false, 0, notificationMode = "mentions_only")
         ), "updated")
+        withTimeout(5_000) { while (pushed.get() == null) delay(10) }
         counts(0, 0)
-        assertEquals(0, pushed)
+        assertEquals(0, pushed.get())
         // The same count is legitimate once the service agrees.
         total.set(1)
         snapshot(1)
@@ -439,6 +609,7 @@ class ReadDeliveryTest {
         repo.didReceiveStreamEvent(Json.encodeToString(
             Stream("stream", 5, 4, 1, now, "Channel", false, 0, notificationMode = "mentions_only")
         ), "updated")
+        withTimeout(5_000) { repo.workspaceUnread.first { it == 5 } }
         counts(5, 4)
     }
 

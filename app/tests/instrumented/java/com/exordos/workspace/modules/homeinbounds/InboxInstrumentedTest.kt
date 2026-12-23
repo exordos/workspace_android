@@ -61,8 +61,10 @@ class InboxInstrumentedTest {
     private val showPreview = mutableStateOf(false)
     private val reads = CopyOnWriteArrayList<String>()
     private val topicRequests = AtomicInteger()
+    private val messageQueries = CopyOnWriteArrayList<String>()
     @Volatile private var topics = emptyList<TopicsResponseData>()
     @Volatile private var messages = emptyList<MessageResponse>()
+    @Volatile private var topicsStatus = 200
     @Volatile private var messagesStatus = 200
     @Volatile private var beforeTopicsResponse: (Int) -> Unit = {}
     private val streamId = "00000000-0000-4000-8000-000000000001"
@@ -79,10 +81,12 @@ class InboxInstrumentedTest {
         if (::server.isInitialized) server.close()
     }
 
-    private fun setup(streams: List<Stream>, cached: List<MessageResponse> = emptyList()) = runBlocking {
+    private fun setup(streams: List<Stream>, cached: List<MessageResponse> = emptyList(),
+                      cachedTopics: List<TopicsResponseData> = emptyList()) = runBlocking {
         val viewer = UserResponseData(username = "fixture", uuid = viewerId, status = "active", avatar = "")
         server = LoopbackWorkspaceServer { request ->
             if ("/message_reactions/" in request.path) return@LoopbackWorkspaceServer LoopbackWorkspaceServer.Response("{}", 503)
+            if (request.path.endsWith("/messages/")) messageQueries += request.query
             if (request.path.endsWith("/messages/") && messagesStatus != 200)
                 return@LoopbackWorkspaceServer LoopbackWorkspaceServer.Response("{}", messagesStatus)
             val response = when {
@@ -94,6 +98,7 @@ class InboxInstrumentedTest {
                     val requestNumber = topicRequests.incrementAndGet()
                     val response = json.encodeToString(topics)
                     beforeTopicsResponse(requestNumber)
+                    if (topicsStatus != 200) return@LoopbackWorkspaceServer LoopbackWorkspaceServer.Response("{}", topicsStatus)
                     response
                 }
                 request.path.endsWith("/messages/") -> json.encodeToString(messages)
@@ -112,6 +117,7 @@ class InboxInstrumentedTest {
         assertEquals(streams.size, account.repo.streams.first().size)
         account.repo.setInitialUsers(listOf(viewer,
             UserResponseData(username = "Preview author", uuid = authorId, status = "active", avatar = "")).map { it.toUio() })
+        if (cachedTopics.isNotEmpty()) account.repo.setInitialTopics(cachedTopics.map { it.toUio() })
         if (cached.isNotEmpty()) account.repo.addMessages(cached.map { it.toUio() })
         compose.runOnUiThread { inbox = HomeInboundsViewModel(account.api, account.events) }
         compose.setContent {
@@ -140,6 +146,107 @@ class InboxInstrumentedTest {
                 }
             }
         }
+    }
+
+    @Test fun renameDuringGapFetchRetriesWithoutWaitingForAnotherCounterChange() {
+        val firstResponse = CountDownLatch(1)
+        beforeTopicsResponse = { number ->
+            if (number == 1) check(firstResponse.await(15, TimeUnit.SECONDS))
+        }
+        val missing = topic().copy(uuid = "other", name = "Missing topic", unreadCount = 1, activeUnreadCount = 1)
+        val renamed = topic().copy(name = "Renamed topic")
+        topics = listOf(topic(), missing)
+        setup(listOf(stream().copy(unreadCount = 41, activeUnreadCount = 41)), cachedTopics = listOf(topic()))
+        try {
+            compose.waitUntil(8_000) { topicRequests.get() == 1 }
+            topics = listOf(renamed, missing)
+            runBlocking { account.repo.updateTopic(renamed.toUio()) }
+            compose.waitUntil(5_000) { compose.onAllNodesWithText(renamed.name).fetchSemanticsNodes().isNotEmpty() }
+        } finally {
+            firstResponse.countDown()
+        }
+        waitForTag("inbox-topic-other")
+        compose.onNodeWithText(renamed.name).assertIsDisplayed()
+        assertEquals(2, topicRequests.get())
+    }
+
+    @Test fun repeatedRenamesLeaveAnExplicitRetryInsteadOfAPollingLoop() {
+        val missing = topic().copy(uuid = "other", name = "Missing topic", unreadCount = 1, activeUnreadCount = 1)
+        topics = listOf(topic(), missing)
+        beforeTopicsResponse = { number ->
+            if (number <= 2) {
+                val renamed = topic().copy(name = "Rename $number")
+                runBlocking { account.repo.updateTopic(renamed.toUio()) }
+                topics = listOf(renamed, missing)
+            }
+        }
+        setup(listOf(stream().copy(unreadCount = 41, activeUnreadCount = 41)), cachedTopics = listOf(topic()))
+        waitForTag("inbox-retry-topics")
+        compose.onNodeWithText("Rename 2").assertIsDisplayed()
+        assertEquals(2, topicRequests.get())
+        compose.onNodeWithTag("inbox-retry-topics").performClick()
+        waitForTag("inbox-topic-other")
+        assertEquals(3, topicRequests.get())
+    }
+
+    @Test fun missingPreviewCanRetryWithoutReloadingMatchingTopics() {
+        val latest = message(49, false).copy(payload = MessageResponsePayload("markdown", "Recovered preview"))
+        messages = listOf(latest)
+        messagesStatus = 503
+        setup(listOf(stream()), cachedTopics = listOf(topic().copy(lastMessageUuid = latest.uuid)))
+        waitForTag("inbox-topic-$topicId")
+        compose.waitUntil(5_000) { messageQueries.isNotEmpty() }
+        waitForTag("inbox-retry-topics")
+        compose.onNodeWithTag("inbox-topic-$topicId").assertIsDisplayed()
+
+        messagesStatus = 200
+        compose.onNodeWithTag("inbox-retry-topics").performClick()
+        compose.waitUntil(5_000) { runBlocking { account.repo.lastMessages.first() }.any { it.uuid == latest.uuid } }
+        compose.onNodeWithTag("inbox-retry-topics").assertDoesNotExist()
+        assertEquals(0, topicRequests.get())
+        assertEquals(2, messageQueries.size)
+        assertTrue(messageQueries.all { latest.uuid in it })
+        compose.runOnIdle { showPreview.value = true }
+        compose.waitUntil(5_000) {
+            runCatching { onView(withText("Recovered preview")).check(matches(isCompletelyDisplayed())) }.isSuccess
+        }
+    }
+
+    @Test fun failedGapLeavesCachedRowsVisibleAndCanRetryWithoutAnotherCounterChange() {
+        val missing = topic().copy(uuid = "other", name = "Missing topic", unreadCount = 1, activeUnreadCount = 1)
+        topics = listOf(topic(), missing)
+        topicsStatus = 503
+        setup(listOf(stream().copy(unreadCount = 41, activeUnreadCount = 41)), cachedTopics = listOf(topic()))
+        waitForTag("inbox-topic-$topicId")
+        waitForTag("inbox-retry-topics")
+        compose.onNodeWithTag("inbox-topic-$topicId").assertIsDisplayed()
+        topicsStatus = 200
+        compose.onNodeWithTag("inbox-retry-topics").performClick()
+        waitForTag("inbox-topic-other")
+        assertEquals(2, topicRequests.get())
+        compose.onNodeWithTag("inbox-retry-topics").assertDoesNotExist()
+    }
+
+    @Test fun matchingCachedCountersRenderAndNavigateOfflineWithoutCatalogRequests() {
+        messagesStatus = 503
+        messages = (0 until 50).map { message(it, false) }
+        topics = listOf(topic().copy(lastMessageUuid = messages.last().uuid))
+        setup(listOf(stream()), messages, topics)
+        waitForTag("inbox-topic-$topicId")
+        runBlocking {
+            account.repo.updateTopic(topics.single().copy(activeUnreadCount = 39).toUio())
+            account.repo.updateStream(stream().copy(activeUnreadCount = 39).toUio())
+        }
+        compose.waitUntil(5_000) {
+            runCatching { compose.onNodeWithTag("inbox-count-$topicId", useUnmergedTree = true)
+                .assertTextEquals("39") }.isSuccess
+        }
+        assertEquals(0, topicRequests.get())
+        runBlocking {
+            account.repo.didReceiveMessageEvent(json.encodeToString(messages[11].copy(read = true)), "read")
+        }
+        compose.onNodeWithTag("inbox-topic-$topicId").performClick()
+        waitForTag("chat-message-${messages[10].uuid}")
     }
 
     @Test fun storedTopicPreviewUpdatesWhenTheAuthorChanges() {

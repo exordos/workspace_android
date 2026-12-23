@@ -155,6 +155,11 @@ fun ChatDialogScreen(
     val canSend = stream?.encryption != true || encryptedChatState.sendingKeyUuid != null
     val protectedCallState by viewModel.protectedCallState.collectAsStateWithLifecycle()
     val streamTopicMessages by viewModel.streamTopicMessages.collectAsStateWithLifecycle()
+    val removedTopics by viewModel.repo.deletedTopics.collectAsStateWithLifecycle()
+    if ((viewModel.chatId to viewModel.topicUuid) in removedTopics) {
+        LaunchedEffect(viewModel) { navController.navigateUp() }
+        return
+    }
     val viewer by viewModel.repo.currentUser.collectAsStateWithLifecycle()
     val messagePool by viewModel.storedMessages.collectAsStateWithLifecycle(emptyList())
     val history = remember(viewModel, streamTopicMessages, messagePool, viewer?.uuid, stream?.encryption, encryptedChatState) {
@@ -270,7 +275,9 @@ fun ChatDialogScreen(
         }
     }
     val openingUnread = viewModel.firstUnreadMessageUuid != null
-    val waitingForUnread = openingUnread && (isLoading || historyQueryState is QueryState.Error)
+    // A cached target is already safe to show. Wait for backfill only while it is missing.
+    val waitingForUnread = openingUnread && (isLoading || historyQueryState is QueryState.Error) &&
+        messages.orEmpty().none { it.uuid == viewModel.firstUnreadMessageUuid }
     LaunchedEffect(messages?.size, messages?.lastOrNull()?.uuid, waitingForUnread) {
         if (waitingForUnread) return@LaunchedEffect
         if (!messages.isNullOrEmpty() && (!hasDoneInitialScroll || viewModel.shouldScrollToBottom)) {
@@ -466,6 +473,7 @@ fun ChatDialogScreen(
                                     channelAvatar, avatarServer.baseUrl, viewModel.client.authHeaders(avatarServer.id),
                                     profileStream.color, profileStream.name, Modifier.size(32.dp).testTag("conversation-avatar"),
                                     initialFontSize = 16.sp, memberOnly = true,
+                                    channelScope = viewModel.repo.avatarScope(profileStream),
                                 )
                             }
                             Column(verticalArrangement = Arrangement.Center) {

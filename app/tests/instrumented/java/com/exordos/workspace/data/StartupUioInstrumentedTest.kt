@@ -69,6 +69,7 @@ class StartupUioInstrumentedTest {
     @Volatile private var deleteStatus = 200
     @Volatile private var settingsStatus = 200
     @Volatile private var settingsDelay = 0L
+    @Volatile private var epoch = 0
     @Volatile private var bindingStatus = 200
     private val person = """{"uuid":"person","username":"CASSI fixture","status":"active","avatar":""}"""
     private val message = """{"uuid":"message","updated_at":"2026-01-01T00:00:00Z","created_at":"2026-01-01T00:00:00Z",
@@ -117,6 +118,8 @@ class StartupUioInstrumentedTest {
                 return@LoopbackWorkspaceServer LoopbackWorkspaceServer.Response("{}", deleteStatus)
             val body = when {
                 request.path.endsWith("/server_settings/") -> """{"email_auth_enabled":false,"realm_name":"Realm","realm_url":"","realm_icon":"","meet_url":"https://meet.example.invalid"}"""
+                request.path.endsWith("/epoch/") && epoch > 0 ->
+                    """{"epoch_version":$epoch,"epoch_generation":"generation"}"""
                 request.path.endsWith("/me/") -> if (otherAccount) person.replace("person", "second") else person
                 otherAccount && request.path.endsWith("/users/") -> "[" + person.replace("person", "second") + "]"
                 otherAccount -> "[]"
@@ -243,6 +246,41 @@ class StartupUioInstrumentedTest {
         withTimeout(10_000) { account.repo.additionalQueryState.first { it == QueryState.Success } }
         assertEquals(1, requests.count { it.path.endsWith("/server_settings/") })
         assertEquals(1, requests.count { it.path.endsWith("/drafts/") })
+    }
+
+    @Test fun freshCursorInvalidatesMissedFileChangesButKeepsTheChannelPicture() = runBlocking {
+        epoch = 1
+        populateCache()
+        val repo = account.repo
+        withTimeout(5_000) { while (repo.latestEpoch != 1) delay(10) }
+        val picture = requireNotNull(repo.avatarScope(repo.streams.first().single()))
+        val file = requireNotNull(repo.mediaKey("stream", "attachment"))
+        val restarted = reopen()
+        epoch = 8
+        restarted.loadServerSettings()
+        withTimeout(5_000) { while (restarted.latestEpoch != 8) delay(10) }
+        val after = requireNotNull(restarted.mediaKey("stream", "attachment"))
+        assertTrue("A skipped file event must invalidate old bytes", after != file)
+        assertEquals(picture, restarted.avatarScope(restarted.streams.first().single()))
+        assertEquals(after, restarted.mediaKey("stream", "attachment"))
+    }
+
+    @Test fun liveRowsAndACompletedHistoryLoadWinAgainstAnOverlappingCatalog(): Unit = runBlocking {
+        val repo = account.repo
+        repo.openConversation(this, "stream", "topic")
+        onTopicsRequest = {
+            runBlocking {
+                repo.didReceiveStreamEvent(stream.replace("Channel", "Renamed channel"), "updated")
+                repo.didReceiveTopicEvent(topic.replace("Topic", "Renamed topic"), "read")
+                check(repo.loadConversationPage("stream", "topic") is ApiResult.Success)
+            }
+        }
+        populateCache()
+        assertEquals("Renamed channel", repo.streams.first().single().name)
+        assertEquals("Renamed topic", repo.topics.first().single().name)
+        assertEquals("Hello", repo.conversationHistory("stream", "topic").first().single().payload.content)
+        delay(400)
+        assertEquals(1, requests.count { it.path.endsWith("/messages/") && "topic_uuid=topic" in it.query })
     }
 
     @Test fun coldStartNeverRestoresAnotherCredentialsOfflineIdentity(): Unit = runBlocking {

@@ -31,6 +31,9 @@ interface FolderItemDao {
     suspend fun loadItems(folder: String): List<FolderItemUIO>
 
 
+    @Query("SELECT * FROM FolderItemUIO WHERE uuid = :uuid")
+    suspend fun findByUuid(uuid: String): FolderItemUIO?
+
     @Query("DELETE FROM FolderItemUIO WHERE folder = :folderUuid")
     suspend fun deleteByFolder(folderUuid: String)
 

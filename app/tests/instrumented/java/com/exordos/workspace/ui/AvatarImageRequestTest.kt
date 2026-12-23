@@ -12,6 +12,8 @@ import coil3.network.httpHeaders
 import coil3.request.SuccessResult
 import coil3.request.ErrorResult
 import coil3.request.CachePolicy
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Rule
@@ -107,7 +109,7 @@ class AvatarImageRequestTest {
         assertTrue(cover.httpHeaders.asMap().isEmpty())
     }
 
-    @Test fun memberScopedPicturesUseTheWorkspaceOriginAndNeverReuseCachedBytes() = runBlocking {
+    @Test fun memberScopedPicturesReuseMemoryAndDiskWithinTheirAccount() = runBlocking {
         AvatarServer().use { workspace ->
             val urn = "urn:image:00000000-0000-4000-8000-000000000057"
             val loader = createAvatarImageLoader(context)
@@ -115,13 +117,20 @@ class AvatarImageRequestTest {
                 assertNull(avatarImageRequest(context, urn, workspace.url, emptyList(), memberOnly = true))
                 assertNull(avatarImageRequest(context, "urn:url:https://example.invalid/photo.png",
                     workspace.url, credentials, memberOnly = true))
-                val request = requireNotNull(avatarImageRequest(context, urn, workspace.url, credentials, memberOnly = true))
-                assertEquals(CachePolicy.DISABLED, request.memoryCachePolicy)
-                assertEquals(CachePolicy.DISABLED, request.diskCachePolicy)
+                fun picture(scope: String, reference: String = urn) = requireNotNull(
+                    avatarImageRequest(context, reference, workspace.url, credentials, memberOnly = true, channelScope = scope)
+                )
+                val request = picture("account-a:channel")
+                val parallel = List(3) { async { loader.execute(request) } }.awaitAll()
+                assertTrue(parallel.all { it is SuccessResult })
                 assertTrue(loader.execute(request) is SuccessResult)
+                loader.memoryCache?.clear()
                 assertTrue(loader.execute(request) is SuccessResult)
-                assertEquals(listOf(credentials.first().value, credentials.first().value),
-                    workspace.requests.map { it.authorization })
+                assertEquals(listOf(credentials.first().value), workspace.requests.map { it.authorization })
+                assertTrue(loader.execute(picture("account-b:channel")) is SuccessResult)
+                assertTrue(loader.execute(picture("account-a:other")) is SuccessResult)
+                assertTrue(loader.execute(picture("account-a:channel", urn.dropLast(1) + "8")) is SuccessResult)
+                assertEquals(4, workspace.requests.size)
             } finally { loader.shutdown() }
         }
     }

@@ -38,7 +38,7 @@ This map describes covered contracts; it does not establish full line coverage.
 | Member snapshots, late responses, user search | `StreamMembershipStateTest`, `StreamMembershipInstrumentedTest`, `UserSearchTest` |
 | Ordinary/direct/encrypted stream creation without legacy `source`, canonical key metadata and one selected member | `AddStreamRequestContractTest`, `WorkspaceRequestHttpContractTest#streamCreationUsesSupportedFieldsWithTheProductionJsonConfiguration`, `EncryptedChatRuntimeInstrumentedTest#createEncryptedStreamFinalizesKeyAndInvitationRetryDoesNotCreateAnotherStream` |
 | Chat ordering, completion holds, folder pins, active and gray badges, persisted sort mode | `DesktopSidebarParityTest`, `ActivityTimestampTest`, `ChatFolderNavigationTest`, `SidebarSettingsTest`, `StreamAvatarMigrationTest` |
-| Delayed receipt, text and call link backgrounds, folder totals, overlapping reads, stale catalog, notification changes, refusal and restart | `ChatHistoryLoadingUiTest`, `ReadDeliveryTest`, `ChatFolderNavigationTest` |
+| Delayed receipt, text and call link backgrounds, folder totals, overlapping reads, delayed counts across renames and message deletion, stale catalog, notification changes, refusal and restart | `ChatHistoryLoadingUiTest`, `ReadDeliveryTest`, `ChatFolderNavigationTest` |
 | Active unread, topic overrides, first unread message, folders | `InboxUnreadTest`, `InboxInstrumentedTest`, `NotificationIndicatorRepositoryTest` |
 | Markdown, URNs, links, snapshots, bounded quotes | `UrnParserTest`, `MarkdownAttachmentUrnParsingTest`, `ForwardedQuoteParsingTest`, `MessageQuote*Test`, `ChatHistoryPresentationTest` |
 | Native text selection and clipboard contents for incoming/own formatted messages and quotes, link taps and whole-message selection | `MessageTextSelectionUiTest` |
@@ -49,7 +49,10 @@ This map describes covered contracts; it does not establish full line coverage.
 | Web-link origin/UUID/port/IPv6 handling, device-locale independence | `WorkspaceShareTest` |
 | Message time, unit boundaries, Russian declension, timezone/DST | `MessageTimeFormattingTest` |
 | Mention composer and emoji | `ComposerMentionTest`, `EmojiReactionTest`, optimized emoji driver |
-| Channel picture rendering, realtime replacement and reset, account-scoped reads, and cache migration | `StreamAvatarContractTest`, `StreamAvatarMigrationTest`, `StreamInfoAvailabilityUiTest`, `AvatarImageRequestTest` |
+| Cached Inbox navigation during HTTP failure, counter bursts, concurrent topic renames and preview retry after HTTP 503 | `InboxInstrumentedTest` |
+| Delayed receipt checks, batch reads, topic deletion during history load, folder and file events, reaction updates | `ReadDeliveryTest` |
+| Attachment download on tap, failure and retry | `ChatHistoryLoadingUiTest` |
+| Channel picture rendering, realtime replacement and reset, account-scoped memory and disk reuse, concurrent loads and cache migration | `StreamAvatarContractTest`, `StreamAvatarMigrationTest`, `StreamInfoAvailabilityUiTest`, `AvatarImageRequestTest` |
 | Avatar origins/redirects and credential minimization | `AvatarOriginTest`, `AvatarImageRequestTest`, `AvatarRedirectPolicyTest` |
 | Remote TLS enforcement before transport, redirect/downgrade rejection, exact loopback exceptions and private error text | `WorkspaceTransportPolicyTest`, `WorkspaceTransportTest` |
 | Encryption, key requests/grants/rotation, deletion, stale runtime | `WorkspaceChatCryptoTest`, `ChatKeyStorageTest`, `EncryptedChat*Test`, `EncryptedConversationUiTest`, interop verifier |
