@@ -1010,10 +1010,13 @@ class EventsRepository(
 
     suspend fun updateStream(updatedStream: StreamUIO) = applyStream(updatedStream, background = false)
 
-    private suspend fun applyStream(row: StreamUIO, background: Boolean) {
+    private suspend fun applyStream(row: StreamUIO, background: Boolean, created: Boolean = false) {
         val owner = currentUser.value?.uuid
         if (row.userUuid != null && owner != null && row.userUuid != owner) return
-        if (row.projectId != null && row.projectId != config.projectUuid) return
+        // A legacy session may learn the project only in the validated create response.
+        // Never infer that scope from an unsolicited update.
+        val legacyCreation = created && !row.encryption && config.projectUuid.isNullOrBlank()
+        if (row.projectId != null && row.projectId != config.projectUuid && !legacyCreation) return
         fun previous(old: StreamUIO?) = old?.let { ReadDelivery.Counters(it.unreadCount, it.activeUnreadCount) }
         suspend fun verification(old: StreamUIO?) = readDelivery.verification(
             row.uuid, null, row.lastMessageUuid, old?.lastMessageUuid,
@@ -1048,7 +1051,7 @@ class EventsRepository(
         }
     }
 
-    suspend fun addStream(newStream: StreamUIO) = updateStream(newStream)
+    suspend fun addStream(newStream: StreamUIO) = applyStream(newStream, background = false, created = true)
 
     suspend fun setInitialStreams(newList: List<StreamUIO>) {
         db.withWriteTransaction { storeStreams(newList) }
