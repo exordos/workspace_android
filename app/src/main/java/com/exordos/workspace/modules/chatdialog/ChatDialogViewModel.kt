@@ -44,6 +44,7 @@ import java.security.MessageDigest
 import com.exordos.workspace.UserViewModel
 import com.exordos.workspace.data.EventsRepository
 import com.exordos.workspace.data.EventsRepositoryStore
+import com.exordos.workspace.data.ServerConfig
 import com.exordos.workspace.data.remote.ApiError
 import com.exordos.workspace.data.remote.ApiResult
 import com.exordos.workspace.data.remote.WorkspaceAPIClient
@@ -414,7 +415,7 @@ class ChatDialogViewModel(
     }
 
     fun onChatResumed() {
-        loadHistoryIfNeeded(force = true)
+        loadHistoryIfNeeded(force = !repo.hasFreshCatalog())
     }
 
     fun onChatClosed() {
@@ -521,28 +522,6 @@ class ChatDialogViewModel(
 
     fun getUser(userUuid: String): UserUIO? {
         return users.value.firstOrNull { it.uuid == userUuid }
-    }
-
-    private val states = mutableMapOf<String, MutableStateFlow<FileUiState>>()
-    fun stateFor(uuid: String, fileName: String): StateFlow<FileUiState> {
-        return states.getOrPut("$uuid:$fileName") {
-            MutableStateFlow(FileUiState.Idle)
-        }
-    }
-    fun load(uuid: String, fileName: String) {
-        val key = "$uuid:$fileName"
-        val flow = states.getOrPut(key) { MutableStateFlow(FileUiState.Idle) }
-        viewModelScope.launch {
-            flow.value = FileUiState.Loading
-            when (val result = storage.loadOrDownload(uuid, fileName)) {
-                is ApiResult.Success -> {
-                    flow.value = FileUiState.Ready(result.value)
-                }
-                is ApiResult.Error -> {
-                    flow.value = FileUiState.Error(result.error.message ?: "")
-                }
-            }
-        }
     }
 
     fun onEditMessageClicked(message: MessageUIO) {
@@ -1128,9 +1107,15 @@ class AttachmentStorage(
         return file.exists() && file.length() > 0
     }
 
-    suspend fun loadOrDownload(uuid: String, fileName: String): ApiResult<LocalAttachment, ApiError> {
-        val destination = localFile(uuid, fileName)
-        if (isCached(uuid, fileName)) {
+    suspend fun loadOrDownload(
+        uuid: String, fileName: String, mediaKey: String? = null,
+        server: ServerConfig? = null,
+    ): ApiResult<LocalAttachment, ApiError> {
+        val destination = if (mediaKey == null) localFile(uuid, fileName) else {
+            val key = UUID.nameUUIDFromBytes(mediaKey.toByteArray())
+            File(context.cacheDir, "attachments/$key-" + localAttachmentFileName(fileName))
+        }
+        if (destination.isFile && destination.length() > 0) {
             return ApiResult.Success(
                 LocalAttachment(
                     uuid = uuid,
@@ -1142,7 +1127,7 @@ class AttachmentStorage(
         return when (
             val result = client.downloadFile(
                 path = "/api/workspace/v1/messenger/files/$uuid/actions/download",
-                destination = destination,
+                destination = destination, serverId = server?.id, serverConfig = server,
             )
         ) {
             is ApiResult.Success -> ApiResult.Success(

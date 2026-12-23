@@ -6,6 +6,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasTestTag
@@ -62,6 +63,7 @@ class ChatHistoryLoadingUiTest {
     private val retryRequest = CountDownLatch(1)
     private val returnFailure = CountDownLatch(1)
     private val returnSuccess = CountDownLatch(1)
+    private val downloads = AtomicInteger()
     private val historyRequests = AtomicInteger()
     private val readPaths = ConcurrentLinkedQueue<String>()
     private val pageMarkers = ConcurrentLinkedQueue<String>()
@@ -80,6 +82,23 @@ class ChatHistoryLoadingUiTest {
         }
         if (::account.isInitialized) account.close()
         if (::server.isInitialized) server.close()
+    }
+
+    @Test
+    fun fileDownloadsStartOnlyOnTapAndCanRetry(): Unit = runBlocking {
+        val link = "[report.pdf](urn:file:00000000-0000-4000-8000-000000000057)"
+        openChat { listOf(message("file", TIMESTAMP).copy(payload = MessageResponsePayload("markdown", link))) }
+        waitForText("report.pdf")
+        compose.waitForIdle()
+        delay(400)
+        assertEquals(0, downloads.get())
+        repeat(2) { attempt ->
+            compose.onNodeWithText("report.pdf").performClick()
+            compose.waitUntil(5_000) {
+                downloads.get() == attempt + 1 &&
+                    runCatching { compose.onNodeWithText("report.pdf").assertIsEnabled() }.isSuccess
+            }
+        }
     }
 
     @Test
@@ -383,6 +402,10 @@ class ChatHistoryLoadingUiTest {
         respond: ((marker: String?) -> List<MessageResponse>)? = null,
     ) {
         server = LoopbackWorkspaceServer { request ->
+            if ("/files/" in request.path) {
+                downloads.incrementAndGet()
+                return@LoopbackWorkspaceServer LoopbackWorkspaceServer.Response("{}", 503)
+            }
             val query = request.query.split('&')
             val marker = query.firstOrNull { it.startsWith("page_marker=") }?.substringAfter('=')
             if (request.path.endsWith("/actions/read/invoke") || request.path.endsWith("/actions/read_up_to/invoke")) {

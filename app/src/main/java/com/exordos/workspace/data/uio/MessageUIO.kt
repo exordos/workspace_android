@@ -198,9 +198,18 @@ fun LastMessageUIO.toMessageUIO() = MessageUIO(
 )
 @Dao
 interface LastMessageDao {
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertMissing(rows: List<LastMessageUIO>)
+
+    @Query("SELECT * FROM LastMessageUIO WHERE uuid IN (:ids)")
+    suspend fun loadByIds(ids: List<String>): List<LastMessageUIO>
+
 
     @Query("DELETE FROM LastMessageUIO WHERE uuid = :uuid")
     suspend fun deleteByUuid(uuid: String)
+
+    @Query("DELETE FROM LastMessageUIO WHERE streamUuid = :stream AND topicUuid = :topic")
+    suspend fun deleteConversation(stream: String, topic: String)
 
     @Query("DELETE FROM LastMessageUIO WHERE streamUuid = :streamUuid")
     suspend fun deleteByStream(streamUuid: String)
@@ -255,6 +264,12 @@ interface MessageDao {
     @Query("SELECT uuid FROM MessageUIO WHERE streamUuid = :streamUuid UNION SELECT uuid FROM LastMessageUIO WHERE streamUuid = :streamUuid")
     suspend fun loadStreamMessageIds(streamUuid: String): List<String>
 
+    @Query("""
+        SELECT uuid FROM MessageUIO WHERE streamUuid = :stream AND topicUuid = :topic
+        UNION SELECT uuid FROM LastMessageUIO WHERE streamUuid = :stream AND topicUuid = :topic
+    """)
+    suspend fun conversationIds(stream: String, topic: String): List<String>
+
     @Query("DELETE FROM MessageUIO WHERE uuid = :uuid")
     suspend fun deleteByUuid(uuid: String)
 
@@ -293,6 +308,12 @@ interface MessageDao {
     fun countObjects(): Int
     @Query("UPDATE MessageUIO SET read = 1 WHERE uuid = :uuid AND streamUuid = :streamUuid AND topicUuid = :topicUuid")
     suspend fun acknowledgeRead(uuid: String, streamUuid: String, topicUuid: String)
+
+    @Query("""
+        UPDATE MessageUIO SET read = 1 WHERE userUuid = :owner AND (projectId IS NULL OR projectId = :project)
+            AND uuid IN (:ids) AND read = 0
+    """)
+    suspend fun acknowledgeBatch(owner: String, project: String, ids: List<String>)
 
     @Query("SELECT * FROM MessageUIO WHERE streamUuid = :streamUuid AND payload_kind <> 'markdown'")
     fun observeEncryptedMessages(streamUuid: String): Flow<List<MessageUIO>>

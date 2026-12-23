@@ -70,7 +70,7 @@ Connections are selected by the local `ServerConfig.id`. The server address and
 | History page boundaries, in-flight requests and observed deletions | `EventsRepository` | In memory for the current repository. Opening a topic after a restart validates the cache again. |
 | Encryption keys and unfinished exchanges | `ChatKeyStorage`, `EncryptedChatKeyStore` | Separate encrypted storage scoped by server/project/user/device/stream/key |
 | Quotes, message selection, composer, decrypted presentation | Screen model / `EncryptedChatRuntime` | Scoped to the current screen and verified account |
-| Downloaded attachments | `AttachmentStorage` and file cache | Local files shared with external apps through FileProvider |
+| Downloaded attachments | `AttachmentStorage` and file cache | Download on tap and save to Downloads through MediaStore |
 
 `EventsRepositoryStore` keeps repositories by connection ID. `syncWith` creates
 missing instances and closes removed ones; a configuration change replaces an
@@ -128,7 +128,9 @@ keeps the existing database.
   Authorization failure invalidates the cached catalog binding. If a catalog
   request renews the session after the owner check, startup verifies the new
   credential before publishing the refreshed catalog.
-* Entering the foreground and regaining a validated default network trigger
+* On foreground entry the client reuses a complete catalog for up to 60
+  seconds while the verified account, credential and active WebSocket match
+  and no recovery is pending. Reconnecting the network still triggers
   synchronization. Concurrent startup requests share a load. Each connection
   owns one realtime loop. Reconnect preserves its cursor. Refresh includes the
   open conversation and up to three locally stored conversations with the most
@@ -175,8 +177,10 @@ The following observable behavior defines compatibility with the tg.3 prototype.
 
 - On entry, render the topic's Room rows while checking the newest page. A
   successful check is reusable for 60 seconds unless the topic is stale or a
-  known head or first unread message is absent. After a pause, resume requests
-  a fresh page. An unmatched topic update gives the message event 250 ms to
+  known head or first unread message is absent. Resume checks the latest
+  page when the live catalog is no longer fresh. A completed check in the same
+  foreground refresh also satisfies the recent-history pass if the head is
+  present. An unmatched topic update gives the message event 250 ms to
   arrive before checking with the server.
 - Readers of the same page in the same repository generation share a request.
   The last reader leaving cancels it. Reconcile results with live edits, deletes,
@@ -184,12 +188,28 @@ The following observable behavior defines compatibility with the tg.3 prototype.
 - Fetch up to 100 messages per page. Render each UUID once, ordered by the
   absolute creation time and then UUID. A gap between cached rows and the
   newest page needs older pages before those rows belong in the same list.
-- Opening from Inbox can require older pages to find the first unread row.
+- Inbox renders cached rows even when the network is unavailable. It checks
+  projected active counts and the last message pointer together. A gap that
+  persists for 200 ms requests topics just for the affected streams. Missing
+  previews come from local messages first. If reconciliation or a preview
+  lookup fails, a retry button stays above the cached rows. A preview-only
+  retry requests the remaining message IDs and skips the topic list.
+  A late reply cannot replace an intervening topic change or a more recent
+  preview. When a topic changes during a request, Inbox retries only the
+  rejected streams that still have a gap. A second conflict leaves the
+  retry button available.
+- Inbox opens a complete cached unread range at the first unread row. A
+  stale or partial range still requires a history lookup to locate the anchor.
   The initial search loads up to four additional pages. Deeper messages
   remain available by scrolling. Receiving a page does not mark the topic read.
   The conversation must be resumed and stationary. Only incoming unread
   messages visible across consecutive frames qualify. Encrypted placeholders
   qualify only after decryption. Explicit read-through remains a separate action.
+- Realtime topic deletion removes the topic, messages, reactions, receipts
+  and previews together. The open screen closes. Drafts and queued text
+  remain separate. The repository ignores late history and catalog results
+  for the deleted topic. Replaying a folder item deletion is harmless.
+  Each frame advances the in-memory cursor after its handler succeeds.
 - Room schema 4 adds a read queue without rewriting history or drafts. An entry
   records the owner and message identifiers, active or passive classification,
   delivery status and optional mutation ID. The connection and project select
@@ -210,6 +230,13 @@ The following observable behavior defines compatibility with the tg.3 prototype.
   the badge. Once both projections have settled, a possible replay that raises
   the count without a new unread head also triggers verification. If the
   lookup fails, keep the live counts without retiring outstanding reads.
+  WebSocket processing publishes metadata immediately and schedules these
+  checks outside the frame loop. A newer counter snapshot supersedes the
+  older check. Local metadata edits keep the check running. Its result
+  updates counts on the current row, preserving renames, key rotations and
+  cleared message pointers.
+  A batch read acknowledges only the listed IDs for the current project
+  and viewer. A single receipt never implies a read-through range.
   Inbox, forwarding, drafts, push and encrypted chat topic requests use the
   same pre-request confirmation snapshot as the full catalog.
   Stream and topic notification changes reclassify outstanding reads, including
@@ -358,11 +385,22 @@ Channel pictures use the stream snapshot's optional `avatar` URN. The Room
 migration adds the nullable reference to the existing messenger cache. The app
 accepts these references for channels, including Zulip channels.
 
-For channel pictures, the authenticated avatar loader disables its memory and
-disk caches so subsequent loads are authorized by stream membership. The stream
-realtime snapshot drives the list, conversation header, and channel information.
+For channel pictures, Coil shares memory and disk entries between the chat
+list, conversation header and channel information. The key includes the
+connection, project, viewer, stream and canonical file URL. A token refresh
+keeps the same entry. A changed avatar UUID selects a new one. Cached bytes
+need no separate access probe. Without an owner the loader cannot share a
+channel picture. Stream removal takes the corresponding rows off screen.
 Pictures in protected channels are available regardless of the chat key and the
 lock remains visible.
+
+Inline images, quotes and ordinary file downloads use the account, channel
+and file version in their cache keys. File events invalidate changed or
+removed versions without prefetching bytes. When a fresh event cursor skips
+an interval, its generation and position select a new attachment cache. Offline
+startup retains the previous entries until that boundary is known. Resuming
+the same cursor leaves the cache intact. Ordinary files start downloading
+only on tap. A failed transfer can be retried from the same row.
 
 Android shares enter through the launcher’s `SEND` and `SEND_MULTIPLE` filters.
 The receive flow waits for a verified Workspace account. Its destination picker

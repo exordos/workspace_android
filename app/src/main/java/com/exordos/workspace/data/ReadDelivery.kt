@@ -138,23 +138,37 @@ internal class ReadDelivery(
 
     data class Counters(val total: Int, val active: Int, val covered: Set<String> = emptySet())
 
-    // A replay can outlive the queue. An increase without a new unread head needs
-    // verification even after the last receipt has been removed.
-    suspend fun countersForEvent(
+    /** Decide locally. Network work may run later, after the socket has consumed the next frame. */
+    suspend fun verification(
         stream: String, topic: String?, head: String?, previousHead: String?,
         total: Int, active: Int, previous: Counters?,
-    ): Counters {
-        val event = Counters(total, active)
-        val owner = repo.currentUser.value?.uuid ?: return event
+    ): (suspend () -> Counters)? {
+        val owner = repo.currentUser.value?.uuid ?: return null
         val rows = dao.entries(owner).filter {
             it.stream == stream && (if (topic == null) !it.streamCovered else it.topic == topic && !it.topicCovered)
         }
-        val ids = rows.filter { it.confirmed }.mapTo(hashSetOf()) { it.uuid }
+        val activeDrop = (previous?.active ?: active) - active
+        val passiveDrop = (previous?.total ?: total) - total - activeDrop
+        val decrease = rows.any { !it.confirmed && (if (it.active) activeDrop > 0 else passiveDrop > 0) }
         val possibleReplay = previous != null && total > previous.total && when {
             head == null || head == previousHead -> dao.hasReadMessage(owner, stream, topic)
             else -> repo.messageDao.findByUuid(head)?.read == true
         }
-        if (ids.isEmpty() && !possibleReplay) return event
+        if (!decrease && !possibleReplay && rows.none { it.confirmed }) return null
+        return {
+            if (decrease) checkDecrease(stream, topic, activeDrop, passiveDrop)
+            val ids = dao.entries(owner).filter {
+                it.confirmed && it.stream == stream &&
+                    (if (topic == null) !it.streamCovered else it.topic == topic && !it.topicCovered)
+            }.mapTo(hashSetOf()) { it.uuid }
+            val event = Counters(total, active)
+            if (ids.isEmpty() && !possibleReplay) event else verifyCounters(owner, stream, topic, ids, event)
+        }
+    }
+
+    private suspend fun verifyCounters(
+        owner: String, stream: String, topic: String?, ids: Set<String>, event: Counters,
+    ): Counters {
         val server = repo.client.requireUserViewModel().getServer(repo.serverId)?.takeIf(repo::matchesServerConfiguration)
             ?: return event
         val auth = authentication(server, owner) ?: return event
@@ -182,7 +196,7 @@ internal class ReadDelivery(
 
     // If a counter arrives before the individual receipts, ask about just the pending
     // IDs. Never infer a particular message from another device's count change.
-    suspend fun checkDecrease(stream: String, topic: String?, active: Int, passive: Int) {
+    private suspend fun checkDecrease(stream: String, topic: String?, active: Int, passive: Int) {
         if (active <= 0 && passive <= 0) return
         val owner = repo.currentUser.value?.uuid ?: return
         val rows = dao.entries(owner).filter {

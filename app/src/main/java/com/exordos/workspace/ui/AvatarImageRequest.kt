@@ -2,7 +2,9 @@ package com.exordos.workspace.ui
 
 import android.content.Context
 import coil3.ImageLoader
+import coil3.annotation.ExperimentalCoilApi
 import coil3.SingletonImageLoader
+import coil3.network.DeDupeConcurrentRequestStrategy
 import coil3.network.NetworkHeaders
 import coil3.network.httpHeaders
 import coil3.network.ktor3.KtorNetworkFetcherFactory
@@ -42,12 +44,13 @@ internal fun avatarImageLoader(context: Context): ImageLoader = sharedAvatarImag
         sharedAvatarImageLoader ?: createAvatarImageLoader(context).also { sharedAvatarImageLoader = it }
     }
 
+@OptIn(ExperimentalCoilApi::class)
 internal fun createAvatarImageLoader(context: Context): ImageLoader =
     SingletonImageLoader.get(context).newBuilder()
         .components {
             add(KtorNetworkFetcherFactory(httpClient = {
                 workspaceHttpClient { install(avatarCredentialBoundary) }
-            }))
+            }, concurrentRequestStrategy = { DeDupeConcurrentRequestStrategy() }))
         }
         .build()
 
@@ -58,6 +61,7 @@ internal fun avatarImageRequest(
     authHeaders: List<AuthHeader>,
     gravatarSizePx: Int? = null,
     memberOnly: Boolean = false,
+    channelScope: String? = null,
 ): ImageRequest? {
     val reference = if (memberOnly) UrnParser.canonicalStreamAvatar(avatarUrn) ?: return null else avatarUrn
     val url = UrnParser.parseUrl(reference, baseUrl) ?: return null
@@ -72,7 +76,13 @@ internal fun avatarImageRequest(
     return ImageRequest.Builder(context)
         .data(imageUrl)
         .apply {
-            if (memberOnly) {
+            if (memberOnly && channelScope != null) {
+                // A new picture gets a new file UUID. Never key the cache by a rotating token.
+                val key = "$channelScope:$imageUrl"
+                memoryCacheKey(key)
+                diskCacheKey(key)
+            } else if (memberOnly) {
+                // No verified owner yet. Do not share an authenticated entry by URL alone.
                 memoryCachePolicy(CachePolicy.DISABLED)
                 diskCachePolicy(CachePolicy.DISABLED)
             }

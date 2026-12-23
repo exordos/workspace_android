@@ -36,10 +36,11 @@ fun Avatar(
     modifier: Modifier,
     initialFontSize: TextUnit = 24.sp,
     memberOnly: Boolean = false,
+    channelScope: String? = null,
 ) {
     val context = LocalContext.current
-    val imageRequest = avatarImageRequest(context, avatarUrn, baseUrl, authHeaders, memberOnly = memberOnly)
-    var imageFailed by remember(imageRequest?.data, authHeaders.takeIf { memberOnly }) { mutableStateOf(false) }
+    val imageRequest = avatarImageRequest(context, avatarUrn, baseUrl, authHeaders, memberOnly = memberOnly, channelScope = channelScope)
+    var imageFailed by remember(imageRequest?.data, channelScope, authHeaders.takeIf { memberOnly }) { mutableStateOf(false) }
     if (imageRequest != null && !imageFailed) {
         AsyncImage(
             model = imageRequest,

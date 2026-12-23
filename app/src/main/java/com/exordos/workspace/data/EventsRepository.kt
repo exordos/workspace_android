@@ -36,6 +36,9 @@ import io.ktor.websocket.readReason
 import io.ktor.websocket.readText
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.job
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -200,6 +203,59 @@ class EventsRepository(
 ) {
 
     private val originalServer = config.copy()
+
+    internal fun avatarScope(stream: StreamUIO): String? {
+        val user = currentUser.value?.uuid ?: return null
+        if (stream.userUuid != null && stream.userUuid != user) return null
+        if (stream.projectId != null && stream.projectId != originalServer.projectUuid) return null
+        return "channel:$serverId:${originalServer.projectUuid}:$user:${stream.uuid}"
+    }
+
+    // A changed file hash invalidates both inline images and downloaded copies.
+    private val mediaNamespace = repositoryDatabaseName(originalServer)
+    private val fileVersions by lazy {
+        context.getSharedPreferences("$mediaNamespace-files", Context.MODE_PRIVATE)
+    }
+    private val mediaChanges = MutableStateFlow(0L)
+    internal val mediaRevision = mediaChanges.asStateFlow()
+
+    internal fun mediaKey(stream: String, file: String): String? {
+        val user = currentUser.value?.uuid ?: return null
+        if (!scope.isActive || tokenStore.catalogUser(originalServer) != user) return null
+        val checkpoint = fileVersions.getString("checkpoint", "")
+        val version = fileVersions.getString("$user:$file", "") ?: return null
+        if (version == "deleted") return null
+        return "$mediaNamespace:$user:$stream:$file:$checkpoint:$version"
+    }
+
+    // A fresh epoch skips the events between the previous cursor and now.
+    // Keep offline copies until we know the new boundary. Ordinary replay
+    // reconnects and channel pictures (versioned by their own UUID) are unaffected.
+    private fun beginMediaCheckpoint(generation: String, epoch: Int) {
+        val checkpoint = "$generation:$epoch"
+        if (fileVersions.getString("checkpoint", null) == checkpoint) return
+        fileVersions.edit().clear().putString("checkpoint", checkpoint).apply()
+        mediaChanges.update { it + 1 }
+    }
+
+    private fun fileEvent(payload: String, action: String) {
+        val user = currentUser.value?.uuid ?: return
+        val row = json.decodeFromString<JsonObject>(payload)
+        val project = row["project_id"]?.jsonPrimitive?.contentOrNull
+        if (project != null && project != originalServer.projectUuid) return
+        val key = "$user:" + (row["uuid"]?.jsonPrimitive?.contentOrNull ?: return)
+        val previous = fileVersions.getString(key, null)
+        val version = when (action) {
+            "deleted" -> "deleted"
+            "updated" -> row["hash"]?.jsonPrimitive?.contentOrNull ?: return
+            "created" -> if (previous == "deleted") row["hash"]?.jsonPrimitive?.contentOrNull ?: return else return
+            else -> return
+        }
+        if (previous == version) return
+        fileVersions.edit().putString(key, version).apply()
+        mediaChanges.update { it + 1 }
+    }
+
     internal var onPushTopicUpdated: (TopicUIO, Long, String) -> Unit = { _, _, _ -> }
     internal var onPushRefreshNeeded: () -> Unit = {}
     fun notificationRead() { onPushRefreshNeeded() }
@@ -233,6 +289,9 @@ class EventsRepository(
     // A delete event may arrive before the first copy of that UUID ever reaches Room.
     // The set belongs to this connection, and is accessed only under historyMutex.
     private val deletedMessages = mutableSetOf<String>()
+    private val removedTopics = MutableStateFlow<Set<Pair<String, String>>>(emptySet())
+    internal val deletedTopics = removedTopics.asStateFlow()
+    internal fun topicDeleted(stream: String, topic: String) = (stream to topic) in removedTopics.value
     private val pageLimit = 100
     @Volatile
     private var activeSession: DefaultClientWebSocketSession? = null
@@ -296,6 +355,9 @@ class EventsRepository(
     private val ownerVerificationLineage = Any()
 
     fun invalidateVerifiedOwnerAuthentication() = synchronized(realtimeStateLock) {
+        catalogValidatedAt = null
+        counterChecks.values.forEach { it.cancel() }
+        counterChecks.clear()
         ownerVerificationRevision++
         historyGeneration++
         windows.value = emptyMap()
@@ -331,7 +393,10 @@ class EventsRepository(
             epochGeneration = ""
             messageResyncRequired = false
         }
+        counterChecks.values.forEach { it.cancel() }
+        counterChecks.clear()
         deletedMessages.clear()
+        removedTopics.value = emptySet()
         db.withWriteTransaction {
             // The cache belongs to the old user. Undelivered intents are already owner-scoped.
             reads.clearSettledCatalog()
@@ -359,6 +424,23 @@ class EventsRepository(
     }
 
     private var bootstrap: Job? = null
+    @Volatile private var catalogValidatedAt: Long? = null
+    @Volatile private var refreshStartedAt = 0L
+
+    internal fun hasFreshCatalog(): Boolean {
+        val validated = catalogValidatedAt ?: return false
+        val owner = verifiedOwnerAuthentication.value ?: return false
+        return SystemClock.elapsedRealtime() - validated < 60_000L &&
+            activeSession?.isActive == true && !messageResyncRequired &&
+            additionalQueryState.value == QueryState.Success && owner.userUuid == currentUser.value?.uuid &&
+            owner.authentication.matchesAccessToken(tokenStore.get(serverId)?.accessToken)
+    }
+
+    internal fun onForeground() {
+        if (!hasFreshCatalog()) loadServerSettings()
+        else readDelivery.resume()
+    }
+
     private var socket: Job? = null
     private var retryOnCompletion = false
 
@@ -422,15 +504,24 @@ class EventsRepository(
         }
     }
 
+    @Serializable
+    private data class BatchReadEvent(
+        @SerialName("project_id") val project: String,
+        @SerialName("message_uuids") val ids: List<String>,
+    )
+
+    private suspend fun acknowledge(owner: String, id: String, stream: String, topic: String) {
+        val row = reads.find(owner, id)
+        if (row != null && (row.stream != stream || row.topic != topic)) return
+        messageDao.acknowledgeRead(id, stream, topic)
+        // Only a later counter snapshot can retire the local projection.
+        if (row != null) reads.save(row.copy(confirmed = true))
+    }
+
     internal suspend fun confirmRead(owner: String, id: String, stream: String, topic: String) {
         db.withWriteTransaction {
             if (currentUser.value?.uuid != owner || !scope.isActive) return@withWriteTransaction
-            val row = reads.find(owner, id)
-            if (row != null && (row.stream != stream || row.topic != topic)) return@withWriteTransaction
-            messageDao.acknowledgeRead(id, stream, topic)
-            // The cached catalog can predate the message, even when both counts are zero.
-            // End the highlight now. Only a later counter snapshot can retire the projection.
-            if (row != null) reads.save(row.copy(confirmed = true))
+            acknowledge(owner, id, stream, topic)
         }
         notificationRead()
     }
@@ -482,7 +573,7 @@ class EventsRepository(
         recovering: Boolean = false,
     ): HistoryResult {
         val key = "$streamUuid.$topicUuid"
-        if (!scope.isActive) return obsoleteHistory()
+        if (!scope.isActive || topicDeleted(streamUuid, topicUuid)) return obsoleteHistory()
         val request = synchronized(realtimeStateLock) {
             requestedConversations += key
             if (messageResyncRequired) staleConversations += key
@@ -507,7 +598,8 @@ class EventsRepository(
             ?: return obsoleteHistory()
         val owner = _currentUser.value?.uuid
         fun current() = synchronized(realtimeStateLock) {
-            historyGeneration == request.generation && _currentUser.value?.uuid == owner && scope.isActive
+            historyGeneration == request.generation && _currentUser.value?.uuid == owner && scope.isActive &&
+                !topicDeleted(streamUuid, topicUuid)
         }
         val startingWindow = historyWindow(streamUuid, topicUuid)
         if (!current()) return obsoleteHistory()
@@ -694,7 +786,8 @@ class EventsRepository(
     suspend fun addMessageToStreamTopic(message: MessageUIO) = addMessages(listOf(message))
 
     private suspend fun storeMessageEvent(message: MessageUIO): MessageUIO? = historyMutex.withLock {
-        if (message.uuid in deletedMessages || !inProject(message) || !scope.isActive) return@withLock null
+        if (message.uuid in deletedMessages || topicDeleted(message.streamUuid, message.topicUuid) ||
+            !inProject(message) || !scope.isActive) return@withLock null
         db.withWriteTransaction {
             val current = messageDao.findByUuid(message.uuid)
             val merged = current?.reconcileWith(message) ?: message
@@ -717,7 +810,7 @@ class EventsRepository(
     suspend fun addMessages(messageList: List<MessageUIO>) = historyMutex.withLock {
         if (!scope.isActive) return@withLock
         db.withWriteTransaction {
-            val rows = messageList.filter { inProject(it) && it.uuid !in deletedMessages }
+            val rows = messageList.filter { inProject(it) && it.uuid !in deletedMessages && !topicDeleted(it.streamUuid, it.topicUuid) }
             messageDao.upsert(rows.map { row -> messageDao.findByUuid(row.uuid)?.reconcileWith(row) ?: row })
         }
     }
@@ -746,12 +839,52 @@ class EventsRepository(
                 messageDao.deleteByUuid(pendingUuid)
                 lastMessageDao.deleteByUuid(pendingUuid)
             }
-            if (confirmed.uuid in deletedMessages || !inProject(confirmed) || !scope.isActive) return@withWriteTransaction
+            if (confirmed.uuid in deletedMessages || topicDeleted(confirmed.streamUuid, confirmed.topicUuid) ||
+                !inProject(confirmed) || !scope.isActive) return@withWriteTransaction
             val canonical = existing ?: confirmed
             messageDao.upsert(canonical)
             lastMessageDao.upsert(canonical.toLastMessageUIO())
         }
         pendingMessageUuids.update { it - pendingUuid }
+    }
+
+    // A catalog, history page or preview may already be in flight when the delete arrives.
+    // Keep unsent text and drafts separate from the server-owned history.
+    private suspend fun removeTopic(stream: String, topic: String) {
+        val ids = historyMutex.withLock {
+            if (topicDeleted(stream, topic)) return
+            val removed = db.withWriteTransaction<List<String>?> {
+                val row = topicDao.findByUuid(topic)
+                if (row != null && row.streamUuid != stream) return@withWriteTransaction null
+                counterChecks.remove("topic:$topic")?.cancel()
+                val messages = messageDao.conversationIds(stream, topic)
+                messages.chunked(200).forEach { messageReactionDao.deleteForMessages(it) }
+                currentUser.value?.uuid?.let { reads.removeTopic(it, stream, topic) }
+                messageDao.deleteConversation(stream, topic)
+                lastMessageDao.deleteConversation(stream, topic)
+                if (row != null) topicDao.delete(row)
+                streamDao.findByUuid(stream)?.let { channel ->
+                    val head = channel.lastMessageUuid
+                    val clearHead = head != null && (head in messages || head == row?.lastMessageUuid)
+                    streamDao.upsert(channel.copy(
+                        lastMessageUuid = head.takeUnless { clearHead },
+                        defaultTopicUuid = channel.defaultTopicUuid?.takeUnless { it == topic },
+                    ))
+                }
+                removedTopics.update { it + (stream to topic) }
+                messages
+            } ?: return
+            synchronized(realtimeStateLock) {
+                val key = "$stream.$topic"
+                windows.update { it - key }
+                staleConversations -= key
+                requestedConversations -= key
+                if (openConversation.value?.key == key) openConversation.value = null
+            }
+            pendingMessageUuids.update { it - removed.toSet() }
+            removed
+        }
+        for (uuid in ids) _messageDeletedEvents.emit(uuid)
     }
 
     suspend fun removeStream(streamUuid: String) = removeStreamIf(streamUuid) { true }
@@ -769,6 +902,7 @@ class EventsRepository(
                     requestedConversations.removeAll { it.startsWith("$streamUuid.") }
                     if (openConversation.value?.streamUuid == streamUuid) openConversation.value = null
                 }
+                counterChecks.remove("stream:$streamUuid")?.cancel()
                 val messageIds = messageDao.loadStreamMessageIds(streamUuid)
                 messageIds.chunked(200).forEach { messageReactionDao.deleteForMessages(it) }
                 streamBindingDao.deleteByStream(streamUuid)
@@ -847,27 +981,70 @@ class EventsRepository(
     }
     val workspaceUnread = streams.map { it.workspaceUnread() }.distinctUntilChanged()
 
-    suspend fun updateStream(updatedStream: StreamUIO) {
-        val owner = currentUser.value?.uuid
-        val old = streamDao.findByUuid(updatedStream.uuid)
-        if (old != null) {
-            readDelivery.checkDecrease(updatedStream.uuid, null, old.activeUnreadCount - updatedStream.activeUnreadCount,
-                old.passiveUnreadCount - updatedStream.passiveUnreadCount)
+    // A newer Room snapshot supersedes the pending check even if the counters look identical.
+    private val counterChecks = ConcurrentHashMap<String, Job>()
+
+    private fun <T : Any> checkInBackground(
+        key: String,
+        owner: String?,
+        verify: suspend () -> ReadDelivery.Counters,
+        write: suspend (ReadDelivery.Counters) -> T?,
+        onCommitted: (T) -> Unit = {},
+    ) {
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            val check = currentCoroutineContext().job
+            try {
+                val counts = verify()
+                val saved = db.withWriteTransaction {
+                    if (currentUser.value?.uuid != owner || !counterChecks.remove(key, check)) return@withWriteTransaction null
+                    write(counts)
+                }
+                if (saved != null && currentUser.value?.uuid == owner) onCommitted(saved)
+            } finally {
+                counterChecks.remove(key, check)
+            }
         }
-        val counts = readDelivery.countersForEvent(updatedStream.uuid, null, updatedStream.lastMessageUuid,
-            old?.lastMessageUuid, updatedStream.unreadCount, updatedStream.activeUnreadCount,
-            old?.let { ReadDelivery.Counters(it.unreadCount, it.activeUnreadCount) })
-        val stream = updatedStream.copy(unreadCount = counts.total, activeUnreadCount = counts.active,
-            passiveUnreadCount = counts.total - counts.active)
+        counterChecks.put(key, job)?.cancel()
+        job.start()
+    }
+
+    suspend fun updateStream(updatedStream: StreamUIO) = applyStream(updatedStream, background = false)
+
+    private suspend fun applyStream(row: StreamUIO, background: Boolean) {
+        val owner = currentUser.value?.uuid
+        if (row.userUuid != null && owner != null && row.userUuid != owner) return
+        if (row.projectId != null && row.projectId != config.projectUuid) return
+        fun previous(old: StreamUIO?) = old?.let { ReadDelivery.Counters(it.unreadCount, it.activeUnreadCount) }
+        suspend fun verification(old: StreamUIO?) = readDelivery.verification(
+            row.uuid, null, row.lastMessageUuid, old?.lastMessageUuid,
+            row.unreadCount, row.activeUnreadCount, previous(old),
+        )
+        suspend fun store(counts: ReadDelivery.Counters?, current: StreamUIO = row) {
+            val stream = if (counts == null) current else current.copy(unreadCount = counts.total,
+                activeUnreadCount = counts.active, passiveUnreadCount = counts.total - counts.active)
+            storeStreams(listOf(stream), counts?.covered.orEmpty(), live = true)
+        }
+        // Direct edits can wait for HTTP. A live frame decides and writes in one
+        // transaction so another check cannot change the row between those steps.
+        val before = if (background) null else streamDao.findByUuid(row.uuid)
+        val checked = if (background) null else verification(before)?.invoke()
         db.withWriteTransaction {
-            if (owner == currentUser.value?.uuid) storeStreams(listOf(stream), counts.covered, live = true)
+            val old = streamDao.findByUuid(row.uuid)
+            if (owner != currentUser.value?.uuid || (!background && old != before)) return@withWriteTransaction
+            val verify = if (background) verification(old) else null
+            store(if (verify == null) checked else previous(old))
+            if (verify != null) checkInBackground("stream:" + row.uuid, owner, verify, write = { counts ->
+                // Keep metadata edited or cleared while the counter lookup was in flight.
+                streamDao.findByUuid(row.uuid)?.let { store(counts, it) }
+                Unit
+            })
         }
     }
 
     // Never write a projected counter back as server state when changing unrelated fields.
     internal suspend fun editStream(uuid: String, edit: (StreamUIO) -> StreamUIO) {
         db.withWriteTransaction {
-            streamDao.findByUuid(uuid)?.let { storeStreams(listOf(edit(it))) }
+            streamDao.findByUuid(uuid)?.let { storeStreams(listOf(edit(it)), replaceCounters = false) }
         }
     }
 
@@ -887,6 +1064,7 @@ class EventsRepository(
 
     private suspend fun storeStreams(
         newList: List<StreamUIO>, confirmedBeforeFetch: Set<String> = emptySet(), live: Boolean = false,
+        replaceCounters: Boolean = true,
     ) {
         val receipts = readRows().groupBy { it.stream }
         for (stream in newList) {
@@ -908,6 +1086,7 @@ class EventsRepository(
                 noteFolderChange(item.folder)
             }
         }
+        if (replaceCounters) newList.forEach { counterChecks.remove("stream:" + it.uuid)?.cancel() }
         streamDao.upsert(newList)
     }
 
@@ -935,23 +1114,34 @@ class EventsRepository(
         applyTopic(updatedTopic)
     }
 
-    private suspend fun applyTopic(updatedTopic: TopicUIO): TopicUIO? {
+    private suspend fun applyTopic(row: TopicUIO, onVerified: ((TopicUIO) -> Unit)? = null) {
         val owner = currentUser.value?.uuid
-        val old = topicDao.findByUuid(updatedTopic.uuid)
-        if (old != null) {
-            val active = old.activeUnreadCount - updatedTopic.activeUnreadCount
-            readDelivery.checkDecrease(updatedTopic.streamUuid, updatedTopic.uuid, active,
-                old.unreadCount - updatedTopic.unreadCount - active)
+        fun previous(old: TopicUIO?) = old?.let { ReadDelivery.Counters(it.unreadCount, it.activeUnreadCount) }
+        suspend fun verification(old: TopicUIO?) = readDelivery.verification(
+            row.streamUuid, row.uuid, row.lastMessageUuid, old?.lastMessageUuid,
+            row.unreadCount, row.activeUnreadCount, previous(old),
+        )
+        suspend fun store(counts: ReadDelivery.Counters?, current: TopicUIO = row): TopicUIO {
+            val topic = if (counts == null) current else current.copy(unreadCount = counts.total, activeUnreadCount = counts.active)
+            storeTopics(listOf(topic), counts?.covered.orEmpty())
+            return topic
         }
-        val counts = readDelivery.countersForEvent(updatedTopic.streamUuid, updatedTopic.uuid, updatedTopic.lastMessageUuid,
-            old?.lastMessageUuid, updatedTopic.unreadCount, updatedTopic.activeUnreadCount,
-            old?.let { ReadDelivery.Counters(it.unreadCount, it.activeUnreadCount) })
-        val topic = updatedTopic.copy(unreadCount = counts.total, activeUnreadCount = counts.active)
-        return db.withWriteTransaction {
-            if (owner != currentUser.value?.uuid) return@withWriteTransaction null
-            storeTopics(listOf(topic), counts.covered)
-            topic
+        val before = if (onVerified != null) null else topicDao.findByUuid(row.uuid)
+        val checked = if (onVerified != null) null else verification(before)?.invoke()
+        val saved = db.withWriteTransaction {
+            val old = topicDao.findByUuid(row.uuid)
+            if (owner != currentUser.value?.uuid || topicDeleted(row.streamUuid, row.uuid) ||
+                (onVerified == null && old != before)) return@withWriteTransaction null
+            val verify = if (onVerified != null) verification(old) else null
+            val stored = store(if (verify == null) checked else previous(old))
+            if (onVerified == null || verify == null) return@withWriteTransaction stored
+            checkInBackground("topic:" + row.uuid, owner, verify, write = { counts ->
+                val current = topicDao.findByUuid(row.uuid)
+                if (current != null && !topicDeleted(row.streamUuid, row.uuid)) store(counts, current) else null
+            }, onCommitted = onVerified)
+            null
         }
+        if (saved != null && currentUser.value?.uuid == owner) onVerified?.invoke(saved)
     }
 
     suspend fun addTopic(newTopic: TopicUIO) = updateTopic(newTopic)
@@ -969,7 +1159,8 @@ class EventsRepository(
                 else streamDao.findByUuid(topic.streamUuid)?.let { reclassify(rows, it.notificationMode, topic.notificationMode) } ?: rows
             reads.absorb(current, true, confirmedBeforeFetch)
         }
-        topicDao.upsert(newList)
+        newList.forEach { counterChecks.remove("topic:" + it.uuid)?.cancel() }
+        topicDao.upsert(newList.filterNot { topicDeleted(it.streamUuid, it.uuid) })
     }
 
     internal data class SidebarCatalog(
@@ -985,18 +1176,32 @@ class EventsRepository(
             lastMessageDao.loadReferencedPreviews())
     }
 
+    internal suspend fun addMissingPreviews(
+        owner: String?, revisions: Map<String, Long>, previews: List<LastMessageUIO>,
+    ) = historyMutex.withLock {
+        db.withWriteTransaction {
+            if (owner != currentUser.value?.uuid) return@withWriteTransaction
+            lastMessageDao.insertMissing(previews.filter {
+                revisions[it.streamUuid] == streamRemovalRevision(it.streamUuid) &&
+                    it.uuid !in deletedMessages && !topicDeleted(it.streamUuid, it.topicUuid)
+            })
+        }
+    }
+
     val lastMessages: Flow<List<LastMessageUIO>> = sidebarCatalog.map { it.previews }
 
     suspend fun addLastMessage(newMessage: LastMessageUIO) {
-        lastMessageDao.upsert(newMessage)
+        addLastMessages(listOf(newMessage))
     }
 
     suspend fun addLastMessages(messagesList: List<LastMessageUIO>) {
-        lastMessageDao.upsert(messagesList)
+        db.withWriteTransaction {
+            lastMessageDao.upsert(messagesList.filterNot { topicDeleted(it.streamUuid, it.topicUuid) })
+        }
     }
 
     suspend fun setInitialLastMessages(newList: List<LastMessageUIO>) {
-        lastMessageDao.upsert(newList)
+        addLastMessages(newList)
     }
 
     internal fun folderItems(folder: String) = projected("FolderItemUIO", "StreamUIO") { projection ->
@@ -1030,6 +1235,15 @@ class EventsRepository(
         }
     }
 
+    internal suspend fun removeFolderItem(uuid: String) {
+        db.withWriteTransaction {
+            val item = folderItemDao.findByUuid(uuid) ?: return@withWriteTransaction
+            folderItemDao.delete(item)
+            folderDao.adjust(item.folder, -(item.activeUnreadCount ?: item.unreadCount))
+            noteFolderChange(item.folder)
+        }
+    }
+
     suspend fun removeFolder(folderUuid: String) {
         db.withWriteTransaction {
             folderItemDao.deleteByFolder(folderUuid)
@@ -1048,12 +1262,20 @@ class EventsRepository(
 
     suspend fun replaceTopicsForStreams(
         streamUuids: List<String>, newTopics: List<TopicUIO>, confirmedBeforeFetch: Set<String> = emptySet(),
-    ) {
-        val matching = newTopics.filter { it.streamUuid in streamUuids }
-        db.withWriteTransaction {
-            topicDao.deleteMissingForStreams(streamUuids, matching.map { it.uuid })
+        before: List<TopicUIO>? = null, revisions: Map<String, Long> = emptyMap(),
+    ): Set<String> = db.withWriteTransaction {
+        val previous = before?.groupBy { it.streamUuid }
+        val current = if (before == null) null else topicDao.loadTopics().groupBy { it.streamUuid }
+        val accepted = streamUuids.filterTo(hashSetOf()) { stream ->
+            (revisions[stream] == null || revisions[stream] == streamRemovalRevision(stream)) &&
+                previous?.get(stream) == current?.get(stream)
+        }
+        if (accepted.isNotEmpty()) {
+            val matching = newTopics.filter { it.streamUuid in accepted }
+            topicDao.deleteMissingForStreams(accepted.toList(), matching.map { it.uuid })
             storeTopics(matching, confirmedBeforeFetch)
         }
+        accepted
     }
 
     private fun CoroutineScope.every30Seconds(block: suspend () -> Unit): Job = launch {
@@ -1157,6 +1379,7 @@ class EventsRepository(
                     )
                 ) {
                     is ApiResult.Success -> {
+                        beginMediaCheckpoint(response.value.epochGeneration, response.value.epochVersion)
                         latestEpoch = response.value.epochVersion
                         epochGeneration = response.value.epochGeneration
                     }
@@ -1309,59 +1532,7 @@ class EventsRepository(
                                     close(CloseReason(CloseReason.Codes.NORMAL, "Event cursor expired"))
                                     return@webSocket
                                 }
-                                val action = jsonObject["action"]?.jsonPrimitive?.contentOrNull
-                                val newEpochVersion =
-                                    jsonObject["epoch_version"]?.jsonPrimitive?.contentOrNull?.toInt()
-                                synchronized(realtimeStateLock) {
-                                    // A frame from the socket being closed must not revive an expired cursor.
-                                    if (messageResyncRequired) return@webSocket
-                                    if (jsonObject["type"]?.jsonPrimitive?.contentOrNull == "ready") {
-                                        epochGeneration = jsonObject["epoch_generation"]
-                                            ?.jsonPrimitive?.contentOrNull ?: epochGeneration
-                                    }
-                                    if (newEpochVersion != null) latestEpoch = newEpochVersion
-                                }
-                                if (jsonObject["type"]?.jsonPrimitive?.contentOrNull == "ready") {
-                                    Log.d(
-                                        "WebSocket",
-                                        "Ready: epoch_version=$latestEpoch, " +
-                                            "epoch_generation=$epochGeneration"
-                                    )
-                                }
-                                val payload = jsonObject["payload"]?.toString()
-                                if (action != null && payload != null) {
-                                    when (jsonObject["object_type"]?.toString()?.trim('"')) {
-                                        "message" -> {
-                                            didReceiveMessageEvent(payload, action)
-                                        }
-
-                                        "user" -> {
-                                            didReceiveUserEvent(payload, action)
-                                        }
-
-                                        "folder" -> {
-                                            didReceiveFolderEvent(payload, action)
-                                        }
-
-                                        "stream" -> {
-                                            didReceiveStreamEvent(payload, action)
-                                        }
-
-                                        "stream_bindings", "stream_binding" -> {
-                                            didReceiveStreamBindingEvent(payload, action)
-                                        }
-
-                                        "topic" -> {
-                                            didReceiveTopicEvent(payload, action, newEpochVersion?.toLong(), epochGeneration)
-                                        }
-
-                                        "message_reaction" -> {
-                                            didReceiveReactionEvent(payload, action)
-                                        }
-
-                                        else -> Log.d("WebSocket", "Received: $receivedText")
-                                    }
-                                }
+                                if (!applyRealtimeFrame(jsonObject)) return@webSocket
                             }
 
                             is Frame.Binary -> Log.d("WebSocket", "Received binary data bundle")
@@ -1386,6 +1557,42 @@ class EventsRepository(
                 }
             }
         }
+    }
+
+    /** A failed write must be replayed from the last successfully applied frame. */
+    internal suspend fun applyRealtimeFrame(frame: JsonObject): Boolean {
+        val epoch = frame["epoch_version"]?.jsonPrimitive?.intOrNull
+        val action = frame["action"]?.jsonPrimitive?.contentOrNull
+        val payload = frame["payload"]?.toString()
+        val generation = synchronized(realtimeStateLock) {
+            if (messageResyncRequired) return false
+            epochGeneration
+        }
+        if (action != null && payload != null) {
+            when (frame["object_type"]?.jsonPrimitive?.contentOrNull) {
+                "message" -> didReceiveMessageEvent(payload, action)
+                "user" -> didReceiveUserEvent(payload, action)
+                "folder" -> didReceiveFolderEvent(payload, action)
+                "file" -> fileEvent(payload, action)
+                "folder_item" -> if (action == "deleted") {
+                    val item = json.decodeFromString<JsonObject>(payload)
+                    removeFolderItem(item.getValue("uuid").jsonPrimitive.content)
+                }
+                "stream" -> didReceiveStreamEvent(payload, action)
+                "stream_bindings", "stream_binding" -> didReceiveStreamBindingEvent(payload, action)
+                "topic" -> didReceiveTopicEvent(payload, action, epoch?.toLong(), generation)
+                "message_reaction" -> didReceiveReactionEvent(payload, action)
+            }
+        }
+        synchronized(realtimeStateLock) {
+            // A probe can invalidate the session while Room is committing a frame.
+            if (messageResyncRequired || generation != epochGeneration) return false
+            if (frame["type"]?.jsonPrimitive?.contentOrNull == "ready") {
+                epochGeneration = frame["epoch_generation"]?.jsonPrimitive?.contentOrNull ?: generation
+            }
+            if (epoch != null) latestEpoch = maxOf(latestEpoch, epoch)
+        }
+        return true
     }
 
     private suspend fun storeRealtimeBindings(bindings: List<StreamBindingUIO>) {
@@ -1435,6 +1642,22 @@ class EventsRepository(
     suspend fun didReceiveMessageEvent(payload: String, action: String) {
         when (action) {
             "read" -> {
+                val event = json.decodeFromString<JsonObject>(payload)
+                if (event["kind"]?.jsonPrimitive?.contentOrNull == "messages.read" || "message_uuids" in event) {
+                    val batch = json.decodeFromString<BatchReadEvent>(payload)
+                    if (batch.project != config.projectUuid) return
+                    val owner = currentUser.value?.uuid ?: return
+                    db.withWriteTransaction {
+                        if (currentUser.value?.uuid != owner) return@withWriteTransaction
+                        val ids = batch.ids.toSet()
+                        ids.chunked(200).forEach { messageDao.acknowledgeBatch(owner, batch.project, it) }
+                        for (row in reads.entries(owner)) {
+                            if (row.uuid in ids && !row.confirmed) reads.save(row.copy(confirmed = true))
+                        }
+                    }
+                    notificationRead()
+                    return
+                }
                 val read = json.decodeFromString<MarkMessagesResponseData>(payload)
                 if (read.read && read.userUuid != null && read.uuid != null && read.streamUuid != null &&
                     read.topicUuid != null && (read.projectId == null || read.projectId == config.projectUuid)) {
@@ -1462,15 +1685,14 @@ class EventsRepository(
 
     suspend fun didReceiveReactionEvent(payload: String, action: String) {
         when (action) {
-            "created" -> addReaction(json.decodeFromString<MessageReaction>(payload).toUio())
+            "created", "updated" -> addReaction(json.decodeFromString<MessageReaction>(payload).toUio())
             "deleted" -> deleteReaction(json.decodeFromString<DeletedMessageReaction>(payload))
         }
     }
 
     suspend fun didReceiveStreamEvent(payload: String, action: String) {
         when (action) {
-            "created" -> addStream(json.decodeFromString<Stream>(payload).toUio())
-            "updated" -> updateStream(json.decodeFromString<Stream>(payload).toUio())
+            "created", "updated", "read" -> applyStream(json.decodeFromString<Stream>(payload).toUio(), background = true)
             "deleted" -> {
                 val uuid = json.decodeFromString<JsonObject>(payload)["uuid"]?.jsonPrimitive?.contentOrNull
                 if (uuid != null) removeStream(uuid)
@@ -1480,10 +1702,16 @@ class EventsRepository(
 
     suspend fun didReceiveTopicEvent(payload: String, action: String, epochVersion: Long? = null, generation: String? = null) {
         when (action) {
-            "created" -> addTopic(json.decodeFromString<TopicsResponseData>(payload).toUio())
-            "updated" -> {
-                val topic = applyTopic(json.decodeFromString<TopicsResponseData>(payload).toUio()) ?: return
-                if (epochVersion != null && generation != null) onPushTopicUpdated(topic, epochVersion, generation)
+            "deleted" -> {
+                val deleted = json.decodeFromString<JsonObject>(payload)
+                removeTopic(deleted.getValue("stream_uuid").jsonPrimitive.content, deleted.getValue("uuid").jsonPrimitive.content)
+            }
+            "created", "updated", "read" -> {
+                applyTopic(json.decodeFromString<TopicsResponseData>(payload).toUio()) { topic ->
+                    if (action != "created" && epochVersion != null && generation != null) {
+                        onPushTopicUpdated(topic, epochVersion, generation)
+                    }
+                }
             }
         }
         onPushRefreshNeeded()
@@ -1520,6 +1748,7 @@ class EventsRepository(
     @Synchronized
     fun loadServerSettings() {
         if (bootstrap?.isActive == true || !scope.isActive) return
+        refreshStartedAt = SystemClock.elapsedRealtime()
         bootstrap = scope.launch {
             restoreCatalog()
             when (val response = client.performRequest(ServerSettingsRequest(config.baseUrl), serverId)) {
@@ -1705,7 +1934,7 @@ class EventsRepository(
                         }
                     }
                 }
-                loadTopics(response.value, ::stillCurrent, confirmed)
+                loadTopics(response.value, ::stillCurrent, confirmed, cached.associateBy { it.uuid })
             }
 
             is ApiResult.Error -> catalogFailure(response.error)
@@ -1717,13 +1946,15 @@ class EventsRepository(
 
     private suspend fun loadTopics(
         streams: List<StreamUIO>, stillCurrent: (String) -> Boolean, streamReads: Set<String>,
+        beforeStreams: Map<String, StreamUIO>,
     ) {
+        val beforeTopics = topicDao.loadTopics().associateBy { it.uuid }
         // Reads can be confirmed while the independent stream request is in flight.
         val topicReads = confirmedReadIds()
         val response = client.performRequest(TopicsRequest(), serverId)
         when(response) {
             is ApiResult.Success -> {
-                loadLastMessages(streams, response.value, stillCurrent, streamReads, topicReads)
+                loadLastMessages(streams, response.value, stillCurrent, streamReads, topicReads, beforeStreams, beforeTopics)
             }
 
             is ApiResult.Error -> catalogFailure(response.error)
@@ -1736,19 +1967,30 @@ class EventsRepository(
         stillCurrent: (String) -> Boolean,
         streamReads: Set<String>,
         topicReads: Set<String>,
+        beforeStreams: Map<String, StreamUIO>,
+        beforeTopics: Map<String, TopicUIO>,
     ) {
         val streamMessageIds = streams.mapNotNull { it.lastMessageUuid }
         val topicMessageIds = topics.mapNotNull { it.lastMessageUuid }
         val messageIds = (streamMessageIds + topicMessageIds).distinct()
         if (!messageIds.isEmpty()) {
             for (messageIdsBatch in messageIds.chunked(100)) {
+                val before = lastMessageDao.loadByIds(messageIdsBatch).associateBy { it.uuid }
                 when (val messagesResponse = client.performRequest(
                     MessagesByIdsRequest(messageIdsBatch),
                     serverId,
                 )) {
                     is ApiResult.Success -> {
-                        db.withWriteTransaction<Unit> {
-                            addLastMessages(messagesResponse.value.filter { stillCurrent(it.streamUuid) }.map { it.toLastMessageUIO() })
+                        historyMutex.withLock<Unit> {
+                            db.withWriteTransaction<Unit> {
+                                val current = lastMessageDao.loadByIds(messageIdsBatch).associateBy { it.uuid }
+                                val previews = messagesResponse.value.filter {
+                                    it.uuid in messageIdsBatch && inProject(it) && it.uuid !in deletedMessages &&
+                                        stillCurrent(it.streamUuid) && !topicDeleted(it.streamUuid, it.topicUuid) &&
+                                        before[it.uuid] == current[it.uuid]
+                                }
+                                lastMessageDao.upsert(previews.map { it.toLastMessageUIO() })
+                            }
                         }
                     }
                     is ApiResult.Error -> {
@@ -1760,8 +2002,14 @@ class EventsRepository(
         }
         // Check inside each write transaction so a live removal always wins over an older response.
         db.withWriteTransaction {
-            storeStreams(streams.filter { stillCurrent(it.uuid) }, streamReads)
-            storeTopics(topics.filter { stillCurrent(it.streamUuid) }, topicReads)
+            val currentStreams = streamDao.loadStreams().associateBy { it.uuid }
+            val currentTopics = topicDao.loadTopics().associateBy { it.uuid }
+            storeStreams(streams.filter {
+                stillCurrent(it.uuid) && currentStreams[it.uuid] == beforeStreams[it.uuid]
+            }, streamReads)
+            storeTopics(topics.filter {
+                stillCurrent(it.streamUuid) && currentTopics[it.uuid] == beforeTopics[it.uuid]
+            }, topicReads)
         }
         loadDrafts(stillCurrent)
     }
@@ -1796,6 +2044,7 @@ class EventsRepository(
             return
         }
         _streamsQueryState.value = QueryState.Success
+        catalogValidatedAt = SystemClock.elapsedRealtime()
         _additionalQueryState.value = QueryState.Success
         ensureRealtime()
         readDelivery.resume()
@@ -1831,7 +2080,8 @@ class EventsRepository(
         val page = loadConversationPage(route.streamUuid, route.topicUuid)
         if (page is ApiResult.Error) return page.error.httpStatusCode in setOf(401, 403, 404)
         historyMutex.withLock {
-            if (!current() || streamRemovalRevision(route.streamUuid) != revision) return true
+            if (!current() || streamRemovalRevision(route.streamUuid) != revision ||
+                topicDeleted(route.streamUuid, route.topicUuid)) return true
             if (topic.lastMessageUuid?.let(deletedMessages::contains) == true) return@withLock
             db.withWriteTransaction {
                 val previous = topicDao.findByUuid(topic.uuid)
@@ -1853,7 +2103,11 @@ class EventsRepository(
         for (key in keys) {
             val stream = key.substringBefore('.')
             val topic = key.substringAfter('.')
-            if (topicDao.findByUuid(topic)?.streamUuid != stream) continue
+            val row = topicDao.findByUuid(topic)?.takeIf { it.streamUuid == stream } ?: continue
+            // The chat may already have completed its resume request during this catalog refresh.
+            val validated = historyWindow(stream, topic).validatedAt
+            if (validated != null && validated >= refreshStartedAt && !isConversationStale(stream, topic) &&
+                (row.lastMessageUuid == null || messageDao.findByUuid(row.lastMessageUuid!!)?.topicUuid == topic)) continue
             val result = loadConversationPage(stream, topic)
             if (result is ApiResult.Success) _historyRefreshed.emit(key)
         }

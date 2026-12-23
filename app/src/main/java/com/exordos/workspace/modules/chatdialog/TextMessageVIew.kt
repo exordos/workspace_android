@@ -42,7 +42,6 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawOutline
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -61,7 +60,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import coil3.compose.AsyncImage
@@ -69,7 +67,10 @@ import coil3.network.NetworkHeaders
 import coil3.network.httpHeaders
 import coil3.request.ImageRequest
 import dev.jeziellago.compose.markdowntext.MarkdownText
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.exordos.workspace.data.WorkspaceDateTime
 import com.exordos.workspace.ChatFlow
 import androidx.compose.ui.res.stringResource
@@ -89,7 +90,6 @@ import com.exordos.workspace.modules.encryptedchat.EncryptedChatLockedMessage
 import com.exordos.workspace.modules.encryptedchat.EncryptedChatPresentation
 import com.exordos.workspace.modules.encryptedchat.EncryptedChatRequestStatus
 import com.exordos.workspace.modules.encryptedchat.EncryptedChatLock
-import java.io.File
 import kotlin.context
 
 @Composable
@@ -254,19 +254,8 @@ fun TextMessageView(
                                     messageElements.forEach { budgeted ->
                                         when (val element = budgeted.element) {
                                             is MessageElement.Image -> {
-                                                val baseUrl by viewModel.userViewModel.baseUrl.collectAsStateWithLifecycle(
-                                                    initialValue = ""
-                                                )
-                                                val authHeaders = viewModel.client.authHeaders()
-                                                val headers = NetworkHeaders.Builder()
-                                                    .set(authHeaders.first().title, authHeaders.first().value)
-                                                    .build()
-                                                val imageUrl = "$baseUrl/api/workspace/v1/messenger/files/${element.uuid}/actions/download"
-                                                if (imageUrl != null) {
-                                                    val imageRequest = ImageRequest.Builder(LocalContext.current)
-                                                        .data(imageUrl)
-                                                        .httpHeaders(headers)
-                                                        .build()
+                                                val imageRequest = attachmentImage(viewModel, element.uuid)
+                                                if (imageRequest != null) {
                                                     AsyncImage(
                                                         model = imageRequest,
                                                         contentDescription = null,
@@ -288,7 +277,6 @@ fun TextMessageView(
                                             is MessageElement.File -> FileAttachmentRow(
                                                 element = element,
                                                 viewModel = viewModel,
-                                                onOpenFile = {  },
                                             )
 
                                             is MessageElement.Quote -> QuotedMessagePartView(
@@ -420,32 +408,54 @@ fun TextMessageView(
 }
 
 @Composable
+internal fun attachmentImage(viewModel: ChatDialogViewModel, uuid: String): ImageRequest? {
+    val server by viewModel.userViewModel.selectedServer.collectAsStateWithLifecycle()
+    val stream by viewModel.stream.collectAsStateWithLifecycle()
+    val revision by viewModel.repo.mediaRevision.collectAsStateWithLifecycle()
+    val owner by viewModel.repo.currentUser.collectAsStateWithLifecycle()
+    val catalog by viewModel.repo.additionalQueryState.collectAsStateWithLifecycle()
+    val config = server?.takeIf(viewModel.repo::matchesServerConfiguration) ?: return null
+    val channel = stream ?: return null
+    val key = remember(revision, owner, channel.uuid, uuid, catalog, viewModel.repo) {
+        viewModel.repo.mediaKey(channel.uuid, uuid)
+    } ?: return null
+    val headers = NetworkHeaders.Builder().apply {
+        viewModel.client.authHeaders(config.id).forEach { set(it.title, it.value) }
+    }.build()
+    return ImageRequest.Builder(LocalContext.current)
+        .data(config.baseUrl + "/api/workspace/v1/messenger/files/$uuid/actions/download")
+        .memoryCacheKey(key)
+        .diskCacheKey(key)
+        .httpHeaders(headers)
+        .build()
+}
+
+@Composable
 fun FileAttachmentRow(
     element: MessageElement.File,
     viewModel: ChatDialogViewModel,
-    onOpenFile: (File) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    val state by viewModel
-        .stateFor(element.uuid, element.fileName)
-        .collectAsStateWithLifecycle()
-    LaunchedEffect(element.uuid, element.fileName) {
-        if (state is FileUiState.Idle) {
-            viewModel.load(element.uuid, element.fileName)
-        }
-    }
+    var saving by remember(element.uuid, element.fileName) { mutableStateOf(false) }
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clickable(enabled = state is FileUiState.Ready) {
-                scope.launch {
-                    when (val result = viewModel.storage.saveToDownloads(element.uuid, element.fileName)) {
-                        is ApiResult.Success -> openDownloads(context)
-                        is ApiResult.Error -> {
-                            Toast.makeText(context, result.error.message, Toast.LENGTH_SHORT).show()
+            .clickable(enabled = !saving) {
+                if (saving) return@clickable
+                saving = true
+                scope.launch(Dispatchers.Main.immediate) {
+                    try {
+                        val result = withContext(Dispatchers.IO) {
+                            viewModel.saveToDownloads(element.uuid, element.fileName)
                         }
+                        when (result) {
+                            is ApiResult.Success -> openDownloads(context)
+                            is ApiResult.Error -> Toast.makeText(context, result.error.message, Toast.LENGTH_SHORT).show()
+                        }
+                    } finally {
+                        saving = false
                     }
                 }
             }
@@ -461,35 +471,54 @@ fun FileAttachmentRow(
         Column(Modifier.weight(1f)) {
             Text(text = element.fileName, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        if (state is FileUiState.Loading) {
+        if (saving) {
             CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
         }
     }
 }
 
-suspend fun AttachmentStorage.saveToDownloads(
+private suspend fun ChatDialogViewModel.saveToDownloads(
     uuid: String,
     fileName: String,
 ): ApiResult<Uri, ApiError> {
-    val local = when (val result = loadOrDownload(uuid, fileName)) {
+    val unavailable = ApiResult.Error(ApiError("Attachment unavailable", "FILE_UNAVAILABLE"))
+    val server = userViewModel.selectedServer.value?.takeIf(repo::matchesServerConfiguration) ?: return unavailable
+    val key = repo.mediaKey(chatId, uuid) ?: return unavailable
+    fun current() = stream.value?.uuid == chatId && server == userViewModel.selectedServer.value &&
+        repo.mediaKey(chatId, uuid) == key
+    if (!current()) return unavailable
+    val local = when (val result = storage.loadOrDownload(uuid, fileName, key, server)) {
         is ApiResult.Success -> result.value.localFile
         is ApiResult.Error -> return result
     }
-    val resolver = context.contentResolver
+    if (!current()) return unavailable
+    val resolver = storage.context.contentResolver
     val values = ContentValues().apply {
         put(MediaStore.Downloads.DISPLAY_NAME, localAttachmentFileName(fileName))
         put(MediaStore.Downloads.MIME_TYPE, guessMimeType(fileName))
         put(MediaStore.Downloads.IS_PENDING, 1)
     }
-    val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-        ?: return ApiResult.Error(ApiError("Cannot create download", "SAVE_FAILED"))
-    resolver.openOutputStream(uri)?.use { out ->
-        local.inputStream().use { it.copyTo(out) }
-    } ?: return ApiResult.Error(ApiError("Cannot write download", "SAVE_FAILED"))
-    values.clear()
-    values.put(MediaStore.Downloads.IS_PENDING, 0)
-    resolver.update(uri, values, null, null)
-    return ApiResult.Success(uri)
+    val failed = ApiResult.Error(ApiError("Cannot save download", "SAVE_FAILED"))
+    var pending: Uri? = null
+    try {
+        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return failed
+        pending = uri
+        resolver.openOutputStream(uri)?.use { out ->
+            local.inputStream().use { it.copyTo(out) }
+        } ?: return failed
+        if (!current()) return unavailable
+        values.clear()
+        values.put(MediaStore.Downloads.IS_PENDING, 0)
+        if (resolver.update(uri, values, null, null) != 1) return failed
+        pending = null
+        return ApiResult.Success(uri)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        return failed
+    } finally {
+        pending?.let { runCatching { resolver.delete(it, null, null) } }
+    }
 }
 
 fun openDownloads(context: Context) {
@@ -503,14 +532,6 @@ private fun guessMimeType(fileName: String): String =
     MimeTypeMap.getSingleton()
         .getMimeTypeFromExtension(fileName.substringAfterLast('.', "").lowercase())
         ?: "*/*"
-
-sealed interface FileUiState {
-    data object Idle : FileUiState
-    data object Loading : FileUiState
-    data class Ready(val attachment: LocalAttachment) : FileUiState
-    data class Error(val message: String) : FileUiState
-}
-
 
 @Composable
 internal fun Modifier.readHighlight(pending: Boolean, shape: Shape): Modifier {

@@ -134,6 +134,7 @@ fun ChatChannel(
                     Modifier.size(40.dp).clip(RoundedCornerShape(8.dp))
                         .background(if (currentlySelectedStream?.uuid == item.uuid) palette.cardBackgroundBase else Color.Transparent),
                     memberOnly = channelAvatar != null,
+                    channelScope = repository?.avatarScope(item),
                 )
                 if (item.encryption) EncryptedChatAvatarBadge(Modifier.align(Alignment.Center))
             }

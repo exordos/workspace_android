@@ -100,13 +100,14 @@ internal fun ChatProfileHero(
     baseUrl: String = "",
     authHeaders: List<AuthHeader> = emptyList(),
     memberOnly: Boolean = false,
+    channelScope: String? = null,
 ) {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
     val coverWidthPx = with(LocalDensity.current) { configuration.screenWidthDp.dp.roundToPx() }
     val photo = avatarImageRequest(context, avatarUrn, baseUrl, authHeaders,
-        gravatarSizePx = coverWidthPx.coerceIn(80, 1280), memberOnly = memberOnly)
-    var photoFailed by remember(photo?.data, authHeaders.takeIf { memberOnly }) { mutableStateOf(false) }
+        gravatarSizePx = coverWidthPx.coerceIn(80, 1280), memberOnly = memberOnly, channelScope = channelScope)
+    var photoFailed by remember(photo?.data, channelScope, authHeaders.takeIf { memberOnly }) { mutableStateOf(false) }
     val windowHeight = configuration.screenHeightDp.dp
     val coverHeight = if (photo == null || photoFailed) {
         (windowHeight * 0.36f).coerceIn(210.dp, 280.dp)

@@ -19,6 +19,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -112,7 +113,10 @@ fun HomeInboundsScreen(
         },
         containerColor = LocalWorkspaceColorsPalette.current.background
     ) { innerPadding ->
-        when (topicsQueryState) {
+        val cached = streams.any { stream ->
+            stream.hasInboxUnread && topicsByStream[stream.uuid].orEmpty().any { it.hasInboxUnread }
+        }
+        when (if (cached) QueryState.Success else topicsQueryState) {
             QueryState.Loading -> {
                 Box(
                     contentAlignment = Alignment.Center,
@@ -131,6 +135,14 @@ fun HomeInboundsScreen(
                         .fillMaxSize()
                         .padding(innerPadding)
                 ) {
+                    if (topicsQueryState is QueryState.Error) {
+                        TextButton(
+                            onClick = viewModel::retryLoadTopics,
+                            modifier = Modifier.fillMaxWidth().testTag("inbox-retry-topics"),
+                        ) {
+                            Text("Не удалось обновить входящие. Повторить запрос")
+                        }
+                    }
                     LazyColumn(
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                         modifier = Modifier
