@@ -230,6 +230,13 @@ interface LastMessageDao {
     suspend fun deleteAll()
 }
 
+data class PreviewCandidate(
+    val uuid: String,
+    val createdAt: String,
+    val lastMessageUuid: String,
+    val headAt: String,
+)
+
 @Dao
 interface MessageDao {
 
@@ -256,6 +263,28 @@ interface MessageDao {
 
     @Query("DELETE FROM MessageUIO WHERE streamUuid = :streamUuid AND topicUuid = :topicUuid")
     suspend fun deleteConversation(streamUuid: String, topicUuid: String)
+
+    @Query("""
+        SELECT m.uuid, m.createdAt, s.lastMessageUuid, COALESCE(h.createdAt, m.createdAt) AS headAt
+        FROM StreamUIO s
+        JOIN MessageUIO m ON m.uuid = s.lastMessageUuid AND m.streamUuid = s.uuid
+        LEFT JOIN LastMessageUIO h ON h.uuid = s.lastMessageUuid AND h.streamUuid = s.uuid
+        WHERE s.uuid IN (:visible) AND s.encryption = 1 AND m.payload_kind <> 'markdown'
+        UNION ALL
+        SELECT m.uuid, m.createdAt, s.lastMessageUuid, h.createdAt AS headAt
+        FROM StreamUIO s
+        JOIN LastMessageUIO h ON h.uuid = s.lastMessageUuid AND h.streamUuid = s.uuid
+        JOIN MessageUIO m ON m.streamUuid = s.uuid
+        WHERE s.uuid IN (:visible) AND s.encryption = 1 AND h.payload_kind IN (:serviceKinds)
+          AND m.payload_kind = 'e2ee' AND m.uuid <> h.uuid
+    """)
+    fun observePreviewCandidates(visible: List<String>, serviceKinds: List<String>): Flow<List<PreviewCandidate>>
+
+    @Query("SELECT * FROM MessageUIO WHERE uuid IN (:ids)")
+    suspend fun loadPreviews(ids: List<String>): List<MessageUIO>
+
+    @Query("SELECT * FROM MessageUIO WHERE streamUuid = :streamUuid AND payload_kind = 'key_announced'")
+    fun observeKeyAnnouncements(streamUuid: String): Flow<List<MessageUIO>>
 
     @Query("SELECT * FROM MessageUIO")
     fun observeMessages(): Flow<List<MessageUIO>>

@@ -1,20 +1,30 @@
 package com.exordos.workspace.modules.chatchannels
 
+import com.exordos.workspace.data.ConfirmedAccountContext
+import com.exordos.workspace.data.WorkspaceDateTime
+import com.exordos.workspace.data.crypto.ChatKeyAddress
+import com.exordos.workspace.data.crypto.ChatKeyScope
+import com.exordos.workspace.data.crypto.ChatKeyStorage
+import com.exordos.workspace.data.crypto.ChatMessageContext
+import com.exordos.workspace.data.crypto.WorkspaceChatCrypto
+import com.exordos.workspace.data.uio.MessageDao
+import com.exordos.workspace.data.uio.MessageUIO
+import com.exordos.workspace.data.uio.StreamBindingUIO
+import com.exordos.workspace.data.uio.StreamUIO
+import com.exordos.workspace.modules.encryptedchat.EncryptedChatScope
+import com.exordos.workspace.modules.encryptedchat.encryptedChatStorageScopeMatches
+import com.exordos.workspace.modules.encryptedchat.latestEncryptedChatWireMessages
+import java.time.Instant
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
-import com.exordos.workspace.data.WorkspaceDateTime
-import com.exordos.workspace.data.ConfirmedAccountContext
-import com.exordos.workspace.data.crypto.*
-import com.exordos.workspace.data.uio.MessageUIO
-import com.exordos.workspace.data.uio.StreamUIO
-import com.exordos.workspace.data.uio.StreamBindingUIO
-import com.exordos.workspace.modules.encryptedchat.latestEncryptedChatWireMessages
-import com.exordos.workspace.modules.encryptedchat.EncryptedChatScope
-import com.exordos.workspace.modules.encryptedchat.encryptedChatStorageScopeMatches
 
 internal data class EncryptedPreviewSource(
     val streamUuid: String, val messageUuid: String, val keyUuid: String, val ciphertext: String,
@@ -22,6 +32,23 @@ internal data class EncryptedPreviewSource(
 )
 
 private val encryptedServiceKinds = setOf("key_request", "key_grant", "key_reject", "key_announced")
+
+// A service event can point past the most recent encrypted message. Compare instants
+// before fetching bodies so a long conversation never becomes a list of ciphertexts.
+internal fun MessageDao.previewMessages(visible: Set<String>): Flow<List<MessageUIO>> {
+    if (visible.isEmpty()) return flowOf(emptyList())
+    return observePreviewCandidates(visible.toList(), encryptedServiceKinds.toList()).map { rows ->
+        val ids = rows.groupBy { it.lastMessageUuid }.flatMap { (head, candidates) ->
+            val limit = runCatching { WorkspaceDateTime.parse(candidates.first().headAt) }.getOrNull()
+            val previous = candidates.asSequence().filter { it.uuid != head }.mapNotNull { row ->
+                val time = runCatching { WorkspaceDateTime.parse(row.createdAt) }.getOrNull()
+                if (time != null && limit != null && time <= limit) time to row.uuid else null
+            }.maxWithOrNull(compareBy<Pair<Instant, String>> { it.first }.thenBy { it.second })
+            listOfNotNull(head, previous?.second)
+        }
+        if (ids.isEmpty()) emptyList() else loadPreviews(ids)
+    }.flowOn(Dispatchers.Default)
+}
 
 internal fun latestLoadedEncryptedPreviewMessage(
     stream: StreamUIO,

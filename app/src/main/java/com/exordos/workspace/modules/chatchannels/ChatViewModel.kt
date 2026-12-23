@@ -117,10 +117,13 @@ class ChatViewModel(
         val messages: List<MessageUIO>,
     )
 
+    private val previewRows = MutableStateFlow<Set<String>>(emptySet())
+
     private val chatListData = eventsRepo.flatMapLatest { repo ->
         if (repo == null) return@flatMapLatest flowOf(null)
         val data: Flow<ChatListData?> = combine(
-            repo.users, repo.sidebarCatalog, repo.messages,
+            repo.users, repo.sidebarCatalog,
+            previewRows.flatMapLatest { visible -> repo.messageDao.previewMessages(visible) },
         ) { users, catalog, messages ->
             ChatListData(repo, users.associateBy(UserUIO::uuid), catalog,
                 catalog.previews.associateBy(LastMessageUIO::uuid), messages)
@@ -134,7 +137,6 @@ class ChatViewModel(
     @Volatile private var previewContext: Context? = null
     @Volatile private var previewStorage: ChatKeyStorage? = null
     private val previewRowCounts = mutableMapOf<String, Int>()
-    private val previewRows = MutableStateFlow<Set<String>>(emptySet())
     private val previewAttached = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     private val previewCacheLock = Any()
     private var previewCacheKey: List<Any?>? = null

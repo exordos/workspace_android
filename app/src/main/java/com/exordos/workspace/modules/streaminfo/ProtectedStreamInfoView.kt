@@ -89,7 +89,9 @@ fun ProtectedStreamInfoView(viewModel: StreamInfoViewModel, navController: NavHo
     val users by viewModel.users.collectAsStateWithLifecycle()
     val streamBindings by viewModel.streamBindings.collectAsStateWithLifecycle()
     val encryption by viewModel.encryptedChatState.collectAsStateWithLifecycle()
-    val pooledMessages by viewModel.repo.messages.collectAsStateWithLifecycle(emptyList())
+    val announcements by remember(viewModel) {
+        viewModel.repo.messageDao.observeKeyAnnouncements(viewModel.streamUuid)
+    }.collectAsStateWithLifecycle(emptyList())
     val selectedServer by viewModel.client.requireUserViewModel().selectedServer.collectAsStateWithLifecycle()
     val memberBaseUrl = selectedServer?.takeIf(viewModel.repo::matchesServerConfiguration)?.baseUrl.orEmpty()
     val memberAuthHeaders = viewModel.client.authHeaders(viewModel.repo.serverId)
@@ -109,10 +111,10 @@ fun ProtectedStreamInfoView(viewModel: StreamInfoViewModel, navController: NavHo
         stream?.role in setOf("owner", "administrator") && stream?.isArchived == false
     val busy = update.busy || deletion.busy || callState.busy
     val isKeyPage = page == ProtectedInfoPage.KEYS || page == ProtectedInfoPage.LOCAL_KEYS
-    val keyCreatedAt = remember(pooledMessages, encryption.currentKeyUuid, stream?.uuid, selectedServer?.projectUuid) {
+    val keyCreatedAt = remember(announcements, encryption.currentKeyUuid, stream?.uuid, selectedServer?.projectUuid) {
         val targetStream = stream?.uuid
         val currentKey = encryption.currentKeyUuid
-        if (targetStream == null || currentKey.isNullOrBlank()) null else pooledMessages.asSequence().filter {
+        if (targetStream == null || currentKey.isNullOrBlank()) null else announcements.asSequence().filter {
             it.streamUuid == targetStream && it.payload.kind == "key_announced" && it.payload.keyUuid == currentKey &&
                 (it.projectId == null || it.projectId == selectedServer?.projectUuid)
         }.mapNotNull { runCatching { WorkspaceDateTime.parse(it.createdAt).toEpochMilli() }.getOrNull() }.minOrNull()
