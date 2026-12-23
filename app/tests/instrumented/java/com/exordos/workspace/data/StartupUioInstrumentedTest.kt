@@ -2,6 +2,7 @@ package com.exordos.workspace.data
 
 import android.net.Uri
 import androidx.lifecycle.viewModelScope
+import androidx.room3.withWriteTransaction
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.exordos.workspace.data.push.PushRoute
 import com.exordos.workspace.data.remote.ApiError
@@ -36,6 +37,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.produceIn
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -221,7 +223,7 @@ class StartupUioInstrumentedTest {
         assertTrue(repo.streamRemovalRevision("stream") > 0)
         assertTrue("A stale catalog restored a revoked stream", repo.streams.first().isEmpty())
         assertTrue(repo.topics.first().isEmpty())
-        assertTrue(repo.lastMessages.first().isEmpty())
+        assertEquals(0, withContext(Dispatchers.IO) { repo.lastMessageDao.countObjects() })
         assertTrue(repo.drafts.first().isEmpty())
     }
 
@@ -464,7 +466,7 @@ class StartupUioInstrumentedTest {
         }
         assertTrue(push.await())
         assertTrue("Revoked topic returned after push", repo.topics.first().isEmpty())
-        assertTrue(repo.lastMessages.first().isEmpty())
+        assertEquals(0, withContext(Dispatchers.IO) { repo.lastMessageDao.countObjects() })
     }
 
     @Test fun laterDeliveryKeepsTheReplacementDraft(): Unit = runBlocking {
@@ -510,7 +512,7 @@ class StartupUioInstrumentedTest {
         val route = PushRoute("hint", account.config.id, "org", "project", "person", "stream", "topic", "message", true)
         assertTrue(repo.refreshFromPush(route))
         assertEquals(null, repo.topicDao.findByUuid("topic")!!.lastMessageUuid)
-        assertTrue(repo.lastMessages.first().isEmpty())
+        assertEquals(0, withContext(Dispatchers.IO) { repo.lastMessageDao.countObjects() })
     }
 
     @Test fun successfulPushNotifiesTheOpenConversationOfRecovery(): Unit = runBlocking {
@@ -650,7 +652,7 @@ class StartupUioInstrumentedTest {
         assertEquals("person", repo.users.first().single().uuid)
         val loaded = repo.streams.first().single()
         assertEquals("CASSI fixture", repo.users.first().single { it.uuid == loaded.directUserUuid }.displayableName())
-        val lastMessage = repo.lastMessageDao.observeLastMessages().first().single { it.uuid == loaded.lastMessageUuid }
+        val lastMessage = repo.lastMessages.first().single { it.uuid == loaded.lastMessageUuid }
         assertEquals("Hello", lastMessage.description())
         assertEquals("person", lastMessage.authorUuid)
         assertEquals("stream", repo.folderItemDao.observeFolderItems("folder").first().single().streamUuid)
@@ -718,6 +720,42 @@ class StartupUioInstrumentedTest {
         assertEquals("folder", snapshot.items.single().folder)
     }
 
+    @Test fun chatListLoadsOnlyReferencedPreviewsAndTracksPointerChanges(): Unit = runBlocking {
+        val repo = account.repo
+        repo.didReceiveStreamEvent(stream, "created")
+        repo.didReceiveTopicEvent(topic, "created")
+        repo.didReceiveMessageEvent(message, "created")
+        val first = repo.lastMessages.first().single()
+        val others = List(200) { first.copy(uuid = "older-$it") }
+        repo.addLastMessages(others)
+        val current = repo.topicDao.findByUuid("topic")!!
+        repo.updateTopic(current.copy(lastMessageUuid = "older-1"))
+        val snapshots = repo.sidebarCatalog.produceIn(this)
+        try {
+            withTimeout(5_000) {
+                assertEquals(setOf("message", "older-1"), snapshots.receive().previews.map { it.uuid }.toSet())
+                // Only the catalog references change. The cached messages stay put.
+                repo.updateStream(repo.streamDao.findByUuid("stream")!!.copy(lastMessageUuid = "older-1"))
+                assertEquals("older-1", snapshots.receive().previews.single().uuid)
+                repo.updateTopic(current.copy(lastMessageUuid = "older-2"))
+                assertEquals(setOf("older-1", "older-2"), snapshots.receive().previews.map { it.uuid }.toSet())
+
+                repo.db.withWriteTransaction {
+                    repo.updateStream(repo.streamDao.findByUuid("stream")!!.copy(lastMessageUuid = "older-3"))
+                    repo.updateTopic(current.copy(lastMessageUuid = "older-3", isDone = true))
+                }
+                val completed = snapshots.receive()
+                assertEquals("older-3", completed.streams.single().lastMessageUuid)
+                assertEquals("older-3", completed.topics.single().lastMessageUuid)
+                assertTrue(completed.topics.single().isDone)
+                assertEquals("older-3", completed.previews.single().uuid)
+            }
+        } finally {
+            snapshots.cancel()
+        }
+        assertEquals(201, withContext(Dispatchers.IO) { repo.lastMessageDao.countObjects() })
+    }
+
     @Test fun realtimeMapsEveryEntityBeforeUpdatingPresentationState() = runBlocking {
         val repo = account.repo
         repo.didReceiveUserEvent(person, "created")
@@ -730,7 +768,7 @@ class StartupUioInstrumentedTest {
         repo.didReceiveStreamBindingEvent(binding.replace("owner", "administrator"), "updated")
         repo.didReceiveReactionEvent(reaction, "created")
         assertEquals("CASSI fixture", repo.users.first().single().displayableName())
-        assertEquals("Hello", withTimeout(5_000) { repo.lastMessageDao.observeLastMessages().first { it.isNotEmpty() } }.single().description())
+        assertEquals("Hello", withTimeout(5_000) { repo.lastMessages.first { it.isNotEmpty() } }.single().description())
         assertEquals("Topic", withTimeout(5_000) { repo.topics.first { it.isNotEmpty() } }.single().name)
         assertEquals("Folder", repo.folders.first().single().title)
         assertEquals("administrator", repo.streamBindingDao.observeStreamBindings("stream").first().single().role)

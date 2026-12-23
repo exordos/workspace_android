@@ -52,6 +52,7 @@ internal data class CompletionHold(
     val completed: Set<String>,
     val heads: Map<String, String?>,
     val streamHead: String?,
+    val streamHeadAt: Instant?,
 )
 
 internal data class SidebarChat(
@@ -60,6 +61,7 @@ internal data class SidebarChat(
     val topics: List<TopicUIO>,
     val fullyMuted: Boolean,
     val inactive: Boolean,
+    val lastMessageAt: Instant?,
     val activity: ChatActivity,
     val hold: CompletionHold?,
 )
@@ -77,7 +79,10 @@ private fun SidebarChat.holdAfterCompletion(
     if (!topics.filter { it.isDone }.map { it.uuid }.containsAll(ids)) return null
 
     val streamHead = if (hold == null) stream.lastMessageUuid else hold.streamHead
-    val threshold = maxOf(activity.time ?: Instant.MIN, times[streamHead] ?: Instant.MIN)
+    // A muted head may be newer than the visible activity. Its preview can
+    // leave the catalog on completion, so retain its time for this hold.
+    val streamHeadAt = times[streamHead] ?: if (hold == null) lastMessageAt else hold.streamHeadAt
+    val threshold = maxOf(activity.time ?: Instant.MIN, streamHeadAt ?: Instant.MIN)
     val heads = (hold?.heads ?: before.mapValues { it.value.lastMessageUuid }).toMutableMap()
     for (topic in topics) {
         val head = topic.lastMessageUuid
@@ -87,7 +92,7 @@ private fun SidebarChat.holdAfterCompletion(
             return null
         }
     }
-    return CompletionHold(ids, heads, streamHead)
+    return CompletionHold(ids, heads, streamHead, streamHeadAt)
 }
 
 internal fun sidebarChats(
@@ -131,7 +136,7 @@ internal fun sidebarChats(
         }
         stream.uuid to SidebarChat(
             stream, chatDisplayName(stream, users[stream.directUserUuid]),
-            orderTopics(rows, parent, mode, times), fullyMuted, inactive, activity, hold,
+            orderTopics(rows, parent, mode, times), fullyMuted, inactive, lastAt, activity, hold,
         )
     }
 }

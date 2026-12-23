@@ -61,6 +61,9 @@ interface StreamDao {
     @Query("SELECT * FROM StreamUIO")
     fun observeStreams(): Flow<List<StreamUIO>>
 
+    @Query("SELECT * FROM StreamUIO")
+    suspend fun loadStreams(): List<StreamUIO>
+
     @Query("SELECT COUNT(*) FROM StreamUIO")
     fun countObjects(): Int
     @Query("SELECT * FROM StreamUIO WHERE uuid LIKE :uuid LIMIT 1")

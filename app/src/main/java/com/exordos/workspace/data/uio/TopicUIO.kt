@@ -46,6 +46,9 @@ interface TopicDao {
     @Query("SELECT * FROM TopicUIO")
     fun observeTopics(): Flow<List<TopicUIO>>
 
+    @Query("SELECT * FROM TopicUIO")
+    suspend fun loadTopics(): List<TopicUIO>
+
     @Query("SELECT COUNT(*) FROM TopicUIO")
     fun countObjects(): Int
     @Query("SELECT * FROM TopicUIO WHERE streamUuid LIKE :streamUuid")
