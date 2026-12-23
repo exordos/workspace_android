@@ -64,7 +64,7 @@ Connections are selected by the local `ServerConfig.id`. The server address and
 
 | Data | Owner / mechanism | Lifecycle |
 | --- | --- | --- |
-| Connections, selected ID, unread ordering | `ServerRepository`, Preferences DataStore `settings` | Persist across launches |
+| Connections, selected ID, chat sort mode | `ServerRepository`, Preferences DataStore `settings` | Persist across launches |
 | Access/refresh tokens and the confirmed owner used for cleanup | `SecureTokenStore`, EncryptedSharedPreferences `secure_tokens` | Scoped to connection ID and protected by Android Keystore |
 | Channels, topics, members, folders, messages and drafts | `EventsRepository` and Room | A separate cache for each connection, reconciled with the API |
 | History page boundaries, in-flight requests and observed deletions | `EventsRepository` | In memory for the current repository. Opening a topic after a restart validates the cache again. |
@@ -77,6 +77,30 @@ missing instances and closes removed ones; a configuration change replaces an
 incompatible instance. `ServerRepository` serializes session changes with a mutex:
 a late refresh must not overwrite newer credentials or restore a removed
 connection.
+
+## Chat list ordering
+
+The local `chat_sort_mode` preference accepts `last_message`, `unread_first` and
+`alphabetical`. An absent or unknown value falls back to the previous
+`is_unread_first` flag. The default is last message.
+
+Room schema 3 adds nullable stream creation time and folder item pin, order
+and split unread fields. The 2-to-3 migration retains existing messages, drafts
+and folder membership. Until synchronization fills the new fields, empty chats
+use the update time and folder rows use stream counters. A missing message for
+a known head has unknown activity. A topic derives its passive count from the
+total and active counts in the same snapshot. Topic responses require an
+explicit active count so push reconciliation can retry an incomplete response
+without retiring a notification.
+
+`ChatViewModel.sidebar` combines Room streams, topics and message heads for
+one repository. Completing an open, unmuted topic keeps the chat's previous
+unread priority and activity until reopening, newer active traffic or a change
+of list or sort mode. The ViewModel retains this position when collection
+stops in the background. The hold is scoped to the current account and list,
+and never changes the preview, badge or stored state. Folder membership and
+order are applied per page. The all-chats page includes streams for which a
+folder item has not arrived yet.
 
 ## Offline operation
 
@@ -168,14 +192,15 @@ The following observable behavior defines compatibility with the tg.3 prototype.
   conversation list disables the stretch effect at its edges to avoid continuous
   redraws after a fling over a resized attachment.
 
-The Room schema stays at version 2. The package name, account storage,
+The package name, account storage,
 push registration, key storage, Workspace HTTP API and event transport are
 unchanged. A fallback build needs the same signing identity and package,
-and a higher version code. The previous client cannot display or drain the
+and a higher version code. It must support Room schema 3 to open a migrated
+cache. The previous client cannot display or drain the
 encrypted outbox. Its per-connection logout also leaves those entries in
 storage. Returning to an outbox-aware build can resume delivery for the same
 verified account. Drain pending sends and conditional draft cleanup before
-testing a fallback to the previous client. A general rollback with pending
+testing a fallback built with schema 3 support. A general rollback with pending
 work requires a build that still handles that queue.
 
 ## HTTP and authentication

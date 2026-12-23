@@ -57,6 +57,8 @@ import androidx.navigation.NavHostController
 import kotlinx.coroutines.launch
 import com.exordos.workspace.ChatFlow
 import com.exordos.workspace.R
+import com.exordos.workspace.modules.chatchannels.chatOptions
+import com.exordos.workspace.modules.chatchannels.choice
 import com.exordos.workspace.data.uio.UserUIO
 import com.exordos.workspace.data.remote.AuthHeader
 import com.exordos.workspace.modules.share.shareWorkspaceLink
@@ -236,12 +238,6 @@ internal fun ActionButtonsRow(
     }
 }
 
-private enum class StreamNotificationOption(val mode: String, val label: Int, val icon: Int) {
-    MENTIONS("mentions_only", R.string.chat_profile_notifications_mentions, R.drawable.ic_mentions),
-    MUTED("muted", R.string.chat_profile_notifications_muted, R.drawable.ic_notifications_off_large),
-    ALL("all_messages", R.string.chat_profile_notifications_all, R.drawable.ic_notifications_large),
-}
-
 @Composable
 fun NotificationButtonsRow(viewModel: StreamInfoViewModel) {
     val stream = viewModel.stream.collectAsStateWithLifecycle().value ?: return
@@ -254,14 +250,18 @@ fun NotificationButtonsRow(viewModel: StreamInfoViewModel) {
         Text(stringResource(R.string.chat_profile_notifications_scope), color = palette.textAdditional50, fontSize = 12.sp,
             fontFamily = InterFontFamily)
         Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            StreamNotificationOption.entries.forEach { option ->
-                val selected = stream.notificationMode == option.mode
+            val options = stream.chatOptions
+            val choice = options.choice(stream.notificationMode)
+            options.forEach { option ->
+                val selected = choice == option
                 val shape = RoundedCornerShape(12.dp)
                 Column(
                     Modifier.weight(1f).heightIn(min = 68.dp).clip(shape)
                         .background(if (selected) palette.background else Color.Transparent)
                         .selectable(selected = selected, role = Role.RadioButton) {
-                            if (!selected) scope.launch { viewModel.setStreamNotificationMode(option.mode) }
+                            if (option.mode != stream.notificationMode) {
+                                scope.launch { viewModel.setStreamNotificationMode(option.mode) }
+                            }
                         }
                         .padding(horizontal = 4.dp, vertical = 8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,

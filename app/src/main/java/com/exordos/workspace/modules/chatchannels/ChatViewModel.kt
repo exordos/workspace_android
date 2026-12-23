@@ -4,7 +4,11 @@ import android.content.Context
 import androidx.compose.ui.graphics.Color
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -31,7 +35,6 @@ import com.exordos.workspace.data.EventsRepository
 import com.exordos.workspace.data.ConfirmedAccountContext
 import com.exordos.workspace.data.confirmedAccountContext
 import com.exordos.workspace.data.EventsRepositoryStore
-import com.exordos.workspace.data.WorkspaceDateTime
 import com.exordos.workspace.data.remote.ApiResult
 import com.exordos.workspace.data.remote.WorkspaceAPIClient
 import com.exordos.workspace.data.crypto.ChatKeyStorage
@@ -42,7 +45,7 @@ import com.exordos.workspace.data.remote.dto.AddFolderRequest
 import com.exordos.workspace.data.remote.dto.AddStreamRequest
 import com.exordos.workspace.data.remote.dto.AddTopicRequest
 import com.exordos.workspace.data.remote.dto.DeleteChatFromFolderRequest
-import com.exordos.workspace.data.uio.FolderItemUIO
+import com.exordos.workspace.data.ChatSortMode
 import com.exordos.workspace.data.uio.FolderUIO
 import com.exordos.workspace.data.remote.dto.FoldersRequest
 import com.exordos.workspace.data.remote.dto.MarkMessagesReadUpToRequest
@@ -191,17 +194,6 @@ class ChatViewModel(
             initialValue = emptyList(),
         )
 
-    val allLastMessages: StateFlow<List<LastMessageUIO>> = eventsRepo
-        .flatMapLatest { repo ->
-            repo?.lastMessages ?: flowOf(emptyList())
-        }
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5_000),
-            initialValue = emptyList(),
-        )
-
-
     private val previewBindings = combine(eventsRepo, previewRows, streams) { repo, visible, available ->
         repo to available.filter { it.encryption && it.uuid in visible }.map { it.uuid }
     }.distinctUntilChanged().flatMapLatest { (repo, streamUuids) ->
@@ -238,9 +230,6 @@ class ChatViewModel(
         .flatMapLatest { repo ->
             repo?.folders ?: flowOf(emptyList())
         }
-        .map { folders ->
-            folders.sortedWith(compareBy<FolderUIO> { WorkspaceDateTime.parse(it.creationDate) }.thenBy { it.uuid })
-        }
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5_000),
@@ -256,15 +245,46 @@ class ChatViewModel(
             initialValue = null,
         )
 
-    internal fun observeFolderItems(folderUuid: String): Flow<List<FolderItemUIO>> =
-        eventsRepo.flatMapLatest { repo ->
-            repo?.folderItemDao?.observeFolderItems(folderUuid) ?: flowOf(emptyList())
-        }
+    private data class SidebarKey(
+        val repo: EventsRepository,
+        val owner: String?,
+        val mode: ChatSortMode,
+        val folder: String?,
+        val searching: Boolean,
+    )
 
-    internal val selectedStreamTopics: Flow<List<TopicUIO>> = combine(eventsRepo, currentlySelectedStream) { repo, stream ->
-        if (stream == null) flowOf(emptyList())
-        else repo?.topicDao?.observeTopics(stream.uuid)?.onStart { emit(emptyList()) } ?: flowOf(emptyList())
-    }.flatMapLatest { it }
+    // A stopped Activity drops its collectors. Keep only the last list in this ViewModel.
+    private var sidebarSnapshot: Pair<SidebarKey, Map<String, SidebarChat>>? = null
+
+    init {
+        // Profile can change the mode and change it back while the list is stopped.
+        viewModelScope.launch {
+            userViewModel.chatSortMode.drop(1).collect { sidebarSnapshot = null }
+        }
+    }
+
+    internal fun sidebar(
+        repo: EventsRepository,
+        mode: ChatSortMode,
+        folder: String?,
+        searching: Boolean,
+    ): Flow<Map<String, SidebarChat>> {
+        val previews = chatListData.map { data ->
+            data?.takeIf { it.repository === repo }?.let { it.users to it.lastMessages }
+        }.distinctUntilChanged().flowOn(Dispatchers.Default)
+        return combine(repo.streams, repo.topics, previews, repo.currentUser) { streams, topics, heads, owner ->
+            val key = SidebarKey(repo, owner?.uuid, mode, folder, searching)
+            val previous = sidebarSnapshot?.takeIf { it.first == key }?.second.orEmpty()
+            val chats = withContext(Dispatchers.Default) {
+                sidebarChats(
+                    streams, topics, heads?.second.orEmpty().values, mode,
+                    heads?.first.orEmpty(), owner?.uuid, previous,
+                )
+            }
+            if (userViewModel.chatSortMode.value == mode) sidebarSnapshot = key to chats
+            chats
+        }.flowOn(Dispatchers.Main.immediate)
+    }
 
     private val _newFolderName = MutableStateFlow("")
     val newFolderName: StateFlow<String> = _newFolderName
@@ -388,14 +408,6 @@ class ChatViewModel(
 
                 }
             }
-        }
-    }
-
-    suspend fun setNextNotificationMode(topic: TopicUIO) {
-        when (topic.notificationMode) {
-            "mute" -> setTopicNotificationMode(topic.uuid, "default")
-            "default" -> setTopicNotificationMode(topic.uuid, "follow")
-            else -> setTopicNotificationMode(topic.uuid, "mute")
         }
     }
 

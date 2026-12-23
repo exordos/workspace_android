@@ -28,6 +28,18 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import com.exordos.workspace.data.remote.ProtectedRequestAuthentication
 
+enum class ChatSortMode(val key: String) {
+    LAST_MESSAGE("last_message"),
+    UNREAD_FIRST("unread_first"),
+    ALPHABETICAL("alphabetical");
+
+    companion object {
+        fun restore(key: String?, legacyUnreadFirst: Boolean?): ChatSortMode =
+            entries.firstOrNull { it.key == key }
+                ?: if (legacyUnreadFirst == true) UNREAD_FIRST else LAST_MESSAGE
+    }
+}
+
 private val Context.dataStore by preferencesDataStore(name = "settings")
 
 @Serializable
@@ -66,8 +78,11 @@ class ServerRepository internal constructor(
     private val SERVERS = stringPreferencesKey("server_configs")
     private val IS_UNREAD_FIRST = booleanPreferencesKey("is_unread_first")
 
-    val isUnreadFirst: Flow<Boolean> =
-        dataStore.data.map { it[IS_UNREAD_FIRST] ?: false }
+    private val CHAT_SORT_MODE = stringPreferencesKey("chat_sort_mode")
+
+    val chatSortMode: Flow<ChatSortMode> = dataStore.data.map {
+        ChatSortMode.restore(it[CHAT_SORT_MODE], it[IS_UNREAD_FIRST])
+    }
 
     val serversFlow: Flow<List<ServerConfig>> = dataStore.data.map { prefs ->
         prefs[SERVERS]
@@ -216,8 +231,8 @@ class ServerRepository internal constructor(
         dataStore.edit { it[SELECTED_SERVER_ID] = serverId ?: "" }
     }
 
-    suspend fun setStreamsOrderIsUnreadFirst(isUnreadFirst: Boolean) {
-        dataStore.edit { it[IS_UNREAD_FIRST] = isUnreadFirst }
+    suspend fun setChatSortMode(mode: ChatSortMode) {
+        dataStore.edit { it[CHAT_SORT_MODE] = mode.key }
     }
 
     val selectedAccessTokenFlow: Flow<String?> = combine(

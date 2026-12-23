@@ -46,4 +46,14 @@
     <string name="incoming_share_account_changed">Учётная запись Workspace изменилась. Поделитесь данными ещё раз, чтобы выбрать получателя.</string>
     <string name="incoming_share_attachment_limit">В одном сообщении может быть до 32 вложений.</string>
     <string name="incoming_share_too_much_text">Сообщение слишком длинное. Сократите текст и попробуйте ещё раз.</string>
+    <string name="chat_sort_title">Порядок стримов и топиков</string>
+    <string name="chat_sort_recent">По последнему сообщению</string>
+    <string name="chat_sort_unread">Сначала непрочитанные</string>
+    <string name="chat_sort_name">По имени</string>
+    <string name="chat_collapsed">Неактивные и замьюченные чаты</string>
+    <string name="chat_inherit">Как в чате</string>
+    <string name="chat_follow">Отслеживать тему</string>
+    <string name="chat_more_topics">Показать ещё темы</string>
+    <string name="chat_done_topics">Показать завершённые темы</string>
+    <string name="chat_show_less">Свернуть</string>
 </resources>

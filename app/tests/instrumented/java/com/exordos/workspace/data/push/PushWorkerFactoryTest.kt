@@ -37,6 +37,7 @@ import com.exordos.workspace.fixtures.WorkspaceTestAccount
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 class PushWorkerFactoryTest {
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
@@ -67,6 +68,7 @@ class PushWorkerFactoryTest {
         val stream = UUID.randomUUID().toString()
         val topic = UUID.randomUUID().toString()
         val message = UUID.randomUUID().toString()
+        val incomplete = AtomicBoolean(true)
         val requests = CopyOnWriteArrayList<LoopbackWorkspaceServer.Request>()
         LoopbackWorkspaceServer { request ->
             requests += request
@@ -74,9 +76,14 @@ class PushWorkerFactoryTest {
                 request.path.endsWith("/messenger/me/") -> LoopbackWorkspaceServer.Response(
                     """{"username":"cassi-fixture","uuid":"$owner","status":"active","avatar":""}"""
                 )
-                request.path.endsWith("/messenger/stream_topics/") -> LoopbackWorkspaceServer.Response(
-                    """[{"uuid":"$topic","name":"Recovery fixture","color":0,"stream_uuid":"$stream","updated_at":"2026-01-01T00:00:00Z","unread_count":0,"active_unread_count":0,"is_done":false,"is_default":false,"notification_mode":"default"}]"""
-                )
+                request.path.endsWith("/messenger/stream_topics/") -> {
+                    val active = if (incomplete.get()) "" else """"active_unread_count":0,"""
+                    LoopbackWorkspaceServer.Response(
+                        """[{"uuid":"$topic","name":"Recovery fixture","color":0,"stream_uuid":"$stream",
+                            "updated_at":"2026-01-01T00:00:00Z","unread_count":0,$active
+                            "is_done":false,"is_default":false,"notification_mode":"default"}]"""
+                    )
+                }
                 else -> LoopbackWorkspaceServer.Response("{}")
             }
         }.use { server ->
@@ -91,6 +98,9 @@ class PushWorkerFactoryTest {
                 assertEquals(true, inbox.updateTopic(route, System.currentTimeMillis(), 1, 1, 1, UUID.randomUUID().toString()))
                 val worker = TestListenableWorkerBuilder<PushReconciliationWorker>(context)
                     .setWorkerFactory(PushWorkerFactory(account.api, account.preferences)).build()
+                assertEquals(ListenableWorker.Result.retry(), worker.doWork())
+                assertNotNull(inbox.resolve(route.identity))
+                incomplete.set(false)
                 assertEquals(ListenableWorker.Result.success(), worker.doWork())
                 assertTrue(requests.any { it.path.endsWith("/messenger/me/") })
                 assertTrue(requests.any { it.path.endsWith("/messenger/stream_topics/") })

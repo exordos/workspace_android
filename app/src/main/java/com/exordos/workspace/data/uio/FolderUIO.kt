@@ -35,6 +35,9 @@ interface FolderDao {
     suspend fun upsert(folder: FolderUIO)
     @Delete
     suspend fun delete(folder: FolderUIO)
+    @Query("DELETE FROM FolderUIO WHERE uuid NOT IN (:preserved)")
+    suspend fun deleteExcept(preserved: List<String>)
+
     @Query("DELETE FROM FolderUIO")
     suspend fun deleteAll()
 }

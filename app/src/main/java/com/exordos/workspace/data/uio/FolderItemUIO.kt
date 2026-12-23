@@ -16,6 +16,10 @@ data class FolderItemUIO(
     val streamUuid: String,
     val chatType: String,
     var unreadCount: Int,
+    val pinnedAt: String? = null,
+    val orderIndex: Int? = null,
+    val activeUnreadCount: Int? = null,
+    val passiveUnreadCount: Int? = null,
 )
 
 @Dao
@@ -44,6 +48,9 @@ interface FolderItemDao {
     suspend fun upsert(folderItem: FolderItemUIO)
     @Delete
     suspend fun delete(folderItem: FolderItemUIO)
+    @Query("DELETE FROM FolderItemUIO WHERE folder NOT IN (:preserved)")
+    suspend fun deleteExcept(preserved: List<String>)
+
     @Query("DELETE FROM FolderItemUIO")
     suspend fun deleteAll()
 }

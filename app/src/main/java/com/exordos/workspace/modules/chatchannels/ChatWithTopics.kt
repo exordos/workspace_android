@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -29,6 +30,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
@@ -36,6 +42,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.IntOffset
@@ -45,10 +53,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import com.exordos.workspace.R
 import kotlinx.coroutines.launch
-import com.exordos.workspace.data.WorkspaceDateTime
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
+import com.exordos.workspace.data.EventsRepository
+import com.exordos.workspace.data.ChatSortMode
 import com.exordos.workspace.data.remote.dto.parseCanonicalUuid
 import com.exordos.workspace.data.uio.FolderUIO
-import com.exordos.workspace.data.uio.LastMessageUIO
 import com.exordos.workspace.data.uio.StreamUIO
 import com.exordos.workspace.data.uio.TopicUIO
 import com.exordos.workspace.modules.chooseserver.QueryState
@@ -56,8 +67,6 @@ import com.exordos.workspace.ui.AnimatedGif
 import com.exordos.workspace.ui.FullScreenError
 import com.exordos.workspace.ui.theme.InterFontFamily
 import com.exordos.workspace.ui.theme.LocalWorkspaceColorsPalette
-import java.time.Instant
-import kotlin.collections.sortedByDescending
 import kotlin.math.roundToInt
 
 // The API marks All chats, Personal, and Channels with the same system type.
@@ -88,12 +97,19 @@ internal fun ChatWithTopics(
             scope.launch { chatViewModel.loadServerSettings() }
         }
         QueryState.Success -> {
-            val streams by chatViewModel.streams.collectAsStateWithLifecycle()
-            val selectedStream by chatViewModel.currentlySelectedStream.collectAsStateWithLifecycle()
+            val repo = chatViewModel.eventsRepo.collectAsStateWithLifecycle().value ?: return
+            val selected by chatViewModel.currentlySelectedStream.collectAsStateWithLifecycle()
             val searchQuery by chatViewModel.searchQuery.collectAsStateWithLifecycle()
-            val lastMessages by chatViewModel.allLastMessages.collectAsStateWithLifecycle()
-            val unreadFirst by chatViewModel.userViewModel.streamsOrderIsUnreadFirst.collectAsStateWithLifecycle()
-            val byUuid = remember(streams) { streams.associateBy { it.uuid } }
+            val mode by chatViewModel.userViewModel.chatSortMode.collectAsStateWithLifecycle()
+            val folderId = folderIds.getOrNull(pages.page)
+            val searching = searchQuery.isNotBlank()
+            val chats by key(repo) {
+                remember(repo, mode, folderId, searching) {
+                    chatViewModel.sidebar(repo, mode, folderId, searching)
+                }.collectAsStateWithLifecycle(emptyMap())
+            }
+            val selectedChat = chats[selected?.uuid]
+            val selectedStream = selectedChat?.stream
             val keys = remember(folderIds) { folderIds.ifEmpty { listOf(null) } }
             Box(
                 contentAlignment = Alignment.BottomStart,
@@ -103,65 +119,29 @@ internal fun ChatWithTopics(
                 Box(Modifier.fillMaxSize()) {
                     FolderPages(pages, keys, enabled) { index ->
                         val folder = folders.getOrNull(index)
-                        val folderStreams =
-                            if (folder == null || folder.uuid == ALL_CHATS_FOLDER_UUID) {
-                                streams
-                            } else {
-                                val items by remember(chatViewModel, folder.uuid) {
-                                    chatViewModel.observeFolderItems(folder.uuid)
-                                }.collectAsStateWithLifecycle(initialValue = null)
-                                remember(
-                                    items,
-                                    byUuid
-                                ) { items?.mapNotNull { byUuid[it.streamUuid] } }
-                                    ?: return@FolderPages
-                            }
-                        val visible = remember(
-                            folderStreams,
-                            searchQuery,
-                            lastMessages,
-                            unreadFirst,
-                            onRecipientSelected != null
-                        ) {
-                            val matching = folderStreams.filter { stream ->
-                                (onRecipientSelected == null || (!stream.isArchived && parseCanonicalUuid(
-                                    stream.uuid
-                                ) != null)) &&
-                                        (searchQuery.isBlank() || stream.name.contains(
-                                            searchQuery,
-                                            ignoreCase = true
-                                        ))
-                            }
-                            if (unreadFirst) matching.sortedForInbox(lastMessages) else matching.sortedByActivity(
-                                lastMessages
-                            )
-                        }
-                        if (visible.isEmpty()) {
-                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                Text("Список каналов пуст")
-                            }
-                        } else {
-                            LazyColumn(Modifier.fillMaxSize()) {
-                                items(visible) { stream ->
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        ChatChannel(
-                                            stream,
-                                            chatViewModel,
-                                            showDetail,
-                                            folder,
-                                            selectedStream,
-                                            onChatNumberToAddChange = chatViewModel::onChatToAddChange,
-                                            enabled = enabled,
-                                            selectingRecipient = onRecipientSelected != null,
-                                            onClick = {
-                                                scope.launch {
-                                                    onShowDetailChange(true)
-                                                    chatViewModel.updateSelectedChat(stream)
-                                                }
-                                            },
-                                        )
-                                    }
-                                }
+                        key(repo, folder?.uuid) {
+                            FolderChatList(
+                                repo, folder, chats, mode, searchQuery, selectedStream, showDetail, onRecipientSelected != null,
+                            ) { row ->
+                                val stream = row.chat.stream
+                                ChatChannel(
+                                    stream,
+                                    chatViewModel,
+                                    showDetail,
+                                    folder,
+                                    selectedStream,
+                                    onChatNumberToAddChange = chatViewModel::onChatToAddChange,
+                                    activeUnread = row.active,
+                                    passiveUnread = row.passive,
+                                    enabled = enabled,
+                                    selectingRecipient = onRecipientSelected != null,
+                                    onClick = {
+                                        scope.launch {
+                                            onShowDetailChange(true)
+                                            chatViewModel.updateSelectedChat(stream)
+                                        }
+                                    },
+                                )
                             }
                         }
                     }
@@ -171,7 +151,8 @@ internal fun ChatWithTopics(
                         showDetail,
                         onShowDetailChange,
                         selectedStream,
-                        lastMessages,
+                        selectedChat?.topics.orEmpty(),
+                        searchQuery.isNotBlank(),
                         enabled,
                         onRecipientSelected
                     )
@@ -194,18 +175,74 @@ internal fun ChatWithTopics(
 }
 
 @Composable
+private fun FolderChatList(
+    repo: EventsRepository,
+    folder: FolderUIO?,
+    chats: Map<String, SidebarChat>,
+    mode: ChatSortMode,
+    query: String,
+    selected: StreamUIO?,
+    showDetail: Boolean,
+    selectingRecipient: Boolean,
+    row: @Composable (FolderChat) -> Unit,
+) {
+    val folderId = folder?.uuid ?: ALL_CHATS_FOLDER_UUID
+    val currentChats by rememberUpdatedState(chats)
+    val locale = LocalConfiguration.current.locales[0]
+    val ordered by remember(repo, folderId, mode, locale) {
+        combine(snapshotFlow { currentChats }, repo.folderItemDao.observeFolderItems(folderId)) { rows, items ->
+            orderFolder(rows, items, folderId == ALL_CHATS_FOLDER_UUID, mode, locale)
+        }.flowOn(Dispatchers.Default)
+    }.collectAsStateWithLifecycle(initialValue = null)
+    val rows = ordered ?: return
+    var expanded by remember(folderId) { mutableStateOf(false) }
+    val (visible, collapsed) = remember(rows, query, selected?.uuid, selectingRecipient) {
+        rows.filter {
+            (!selectingRecipient || parseCanonicalUuid(it.chat.stream.uuid) != null) &&
+                (query.isBlank() || it.chat.title.contains(query, ignoreCase = true) ||
+                    it.chat.stream.name.contains(query, ignoreCase = true))
+        }.partition { selectingRecipient || query.isNotBlank() || !it.collapsed(selected?.uuid) }
+    }
+    if (visible.isEmpty() && collapsed.isEmpty()) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Text("Список каналов пуст")
+        }
+        return
+    }
+    LazyColumn(Modifier.fillMaxSize()) {
+        items(visible, key = { it.chat.stream.uuid }) { row(it) }
+        if (collapsed.isNotEmpty()) {
+            item {
+                if (showDetail) {
+                    // Only avatars fit in the exposed strip behind the topic panel.
+                    Spacer(Modifier.height(48.dp))
+                } else {
+                    TextButton(onClick = { expanded = !expanded }) {
+                        Text(stringResource(if (expanded) R.string.chat_show_less else R.string.chat_collapsed))
+                    }
+                }
+            }
+            if (expanded) items(collapsed, key = { it.chat.stream.uuid }) { row(it) }
+        }
+    }
+}
+
+private enum class TopicExpansion { PREVIEW, OPEN, ALL }
+
+@Composable
 private fun ChatTopicsPanel(
     chatViewModel: ChatViewModel,
     navController: NavHostController?,
     showDetail: Boolean,
     onShowDetailChange: (Boolean) -> Unit,
     selectedStream: StreamUIO?,
-    lastMessages: List<LastMessageUIO>,
+    topics: List<TopicUIO>,
+    searching: Boolean,
     enabled: Boolean,
     onRecipientSelected: ((StreamUIO, String, String) -> Unit)?,
 ) {
     val topicsQueryState by chatViewModel.topicsQueryState.collectAsStateWithLifecycle()
-    val topics by chatViewModel.selectedStreamTopics.collectAsStateWithLifecycle(emptyList())
+    var expanded by remember(selectedStream?.uuid) { mutableStateOf(TopicExpansion.PREVIEW) }
     val scope = rememberCoroutineScope()
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val density = LocalDensity.current
@@ -290,9 +327,13 @@ private fun ChatTopicsPanel(
                                             .fillMaxWidth()
                                             .weight(1f)
                                     ) {
-                                        items(
-                                            items = if (chatViewModel.client.userViewModel?.streamsOrderIsUnreadFirst?.value ?: true) topics.topicsSortedForInbox(lastMessages) else topics.topicsSortedByActivity(lastMessages)
-                                        ) { item ->
+                                        val stage = if (onRecipientSelected != null || searching) TopicExpansion.ALL else expanded
+                                        val visible = when (stage) {
+                                            TopicExpansion.PREVIEW -> topics.take(3)
+                                            TopicExpansion.OPEN -> topics.takeWhile { !it.isDone }
+                                            TopicExpansion.ALL -> topics
+                                        }
+                                        items(visible, key = { it.uuid }) { item ->
                                             ChatTopic(
                                                 chatViewModel,
                                                 item,
@@ -303,6 +344,20 @@ private fun ChatTopicsPanel(
                                                     { select(selectedStream, item.uuid, item.name) }
                                                 },
                                             )
+                                        }
+                                        if (visible.size < topics.size) {
+                                            val next = if (topics[visible.size].isDone) TopicExpansion.ALL else TopicExpansion.OPEN
+                                            item {
+                                                TextButton(onClick = { expanded = next }) {
+                                                    Text(stringResource(if (next == TopicExpansion.ALL) R.string.chat_done_topics else R.string.chat_more_topics))
+                                                }
+                                            }
+                                        } else if (stage != TopicExpansion.PREVIEW && topics.size > 3 && !searching && onRecipientSelected == null) {
+                                            item {
+                                                TextButton(onClick = { expanded = TopicExpansion.PREVIEW }) {
+                                                    Text(stringResource(R.string.chat_show_less))
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -332,47 +387,3 @@ private fun ChatTopicsPanel(
         }
     }
 }
-
-fun StreamUIO.sortKey(lastMessage: LastMessageUIO?): Instant {
-    return WorkspaceDateTime.parse(lastMessage?.createdAt ?: updatedAt)
-}
-
-fun List<StreamUIO>.sortedForInbox(lastMessages: List<LastMessageUIO>): List<StreamUIO> =
-    sortedWith(
-        compareByDescending<StreamUIO> { it.activeUnreadCount > 0 }
-            .thenByDescending {  stream ->
-                val lastMessage = lastMessages.firstOrNull { it.streamUuid == stream.uuid }
-                stream.sortKey(lastMessage)
-            }
-    )
-
-fun List<StreamUIO>.sortedByActivity(lastMessages: List<LastMessageUIO>): List<StreamUIO> =
-    sortedByDescending { stream ->
-        val lastMessage = lastMessages.firstOrNull { it.streamUuid == stream.uuid }
-        stream.sortKey(lastMessage)
-    }
-
-fun TopicUIO.sortKey(lastMessage: LastMessageUIO?): Instant {
-    return WorkspaceDateTime.parse(lastMessage?.createdAt ?: updatedAt)
-}
-private val TopicUIO.isNotMuted: Boolean
-    get() = notificationMode != "mute"
-
-fun List<TopicUIO>.topicsSortedForInbox(lastMessages: List<LastMessageUIO>): List<TopicUIO> =
-    sortedWith(
-        compareByDescending<TopicUIO> { it.isNotMuted }
-            .thenByDescending { it.unreadCount }
-            .thenByDescending { topic ->
-    val lastMessage = lastMessages.firstOrNull { it.topicUuid == topic.uuid }
-    topic.sortKey(lastMessage)
-}
-    )
-
-fun List<TopicUIO>.topicsSortedByActivity(lastMessages: List<LastMessageUIO>): List<TopicUIO> =
-    sortedWith(
-        compareByDescending<TopicUIO> { it.isNotMuted }
-            .thenByDescending { topic ->
-                val lastMessage = lastMessages.firstOrNull { it.topicUuid == topic.uuid }
-                topic.sortKey(lastMessage)
-            }
-    )

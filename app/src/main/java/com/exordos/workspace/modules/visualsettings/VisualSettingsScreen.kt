@@ -6,7 +6,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -32,7 +34,8 @@ import kotlinx.coroutines.Dispatchers
 import com.exordos.workspace.data.push.WorkspacePushNotifications
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.exordos.workspace.data.ChatSortMode
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -65,7 +68,7 @@ fun VisualSettingsScreen(
     viewModel: VisualSettingsViewModel,
     navController: NavHostController
 ) {
-    val streamsOrderIsUnreadFirst = viewModel.userViewModel.streamsOrderIsUnreadFirst.collectAsState()
+    val mode by viewModel.userViewModel.chatSortMode.collectAsStateWithLifecycle()
     Scaffold(
         topBar = {
             CenterAlignedTopAppBar(
@@ -110,7 +113,7 @@ fun VisualSettingsScreen(
                         modifier = Modifier.padding(0.dp, 6.dp, 8.dp, 6.dp)
                     )
                     Text(
-                        text = "Порядок стримов и топиков",
+                        text = stringResource(R.string.chat_sort_title),
                         color = LocalWorkspaceColorsPalette.current.textHeaders,
                         fontSize = 14.sp,
                         fontFamily = InterFontFamily,
@@ -126,65 +129,41 @@ fun VisualSettingsScreen(
                         color = LocalWorkspaceColorsPalette.current.divider,
                         shape = RoundedCornerShape(8.dp)
                     )
-                    .padding( horizontal = 12.dp)
+                    .padding(horizontal = 12.dp)
             ) {
-                Column(
-                    modifier = Modifier.fillMaxWidth()
-                        .clickable(
-                            onClick = {
-                                viewModel.userViewModel.setStreamsOrderIsUnreadFirst(false)
-                            }
-                        )
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding( vertical = 12.dp)
-                    ) {
-                        Text(
-                            text = "По последнему сообщению",
-                            color = LocalWorkspaceColorsPalette.current.textAdditional50,
-                            fontSize = 14.sp,
-                            fontFamily = InterFontFamily,
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (!streamsOrderIsUnreadFirst.value) {
-                            Image(
-                                painter = painterResource(id = R.drawable.ic_settings_check),
-                                contentDescription = null,
-                            )
-                        }
-                    }
-                    HorizontalDivider(
-                        thickness = 1.dp,
-                        color = LocalWorkspaceColorsPalette.current.divider
-                    )
+                ChatSortOptions(mode, viewModel.userViewModel::setChatSortMode)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ChatSortOptions(mode: ChatSortMode, onSelect: (ChatSortMode) -> Unit) {
+    Column(Modifier.selectableGroup()) {
+        ChatSortMode.entries.forEach { option ->
+            if (option != ChatSortMode.LAST_MESSAGE) {
+                HorizontalDivider(color = LocalWorkspaceColorsPalette.current.divider)
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+                    .selectable(selected = option == mode, role = Role.RadioButton) { onSelect(option) }
+                    .padding(vertical = 12.dp)
+            ) {
+                val label = when (option) {
+                    ChatSortMode.LAST_MESSAGE -> R.string.chat_sort_recent
+                    ChatSortMode.UNREAD_FIRST -> R.string.chat_sort_unread
+                    ChatSortMode.ALPHABETICAL -> R.string.chat_sort_name
                 }
-                Column(
-                    modifier = Modifier.fillMaxWidth()
-                        .clickable(
-                            onClick = {
-                                viewModel.userViewModel.setStreamsOrderIsUnreadFirst(true)
-                            }
-                        )
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding( vertical = 12.dp)
-                    ) {
-                        Text(
-                            text = "Сначала непрочитанные",
-                            color = LocalWorkspaceColorsPalette.current.textAdditional50,
-                            fontSize = 14.sp,
-                            fontFamily = InterFontFamily,
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (streamsOrderIsUnreadFirst.value) {
-                            Image(
-                                painter = painterResource(id = R.drawable.ic_settings_check),
-                                contentDescription = null,
-                            )
-                        }
-                    }
+                Text(
+                    text = stringResource(label),
+                    color = LocalWorkspaceColorsPalette.current.textAdditional50,
+                    fontSize = 14.sp,
+                    fontFamily = InterFontFamily,
+                    modifier = Modifier.weight(1f),
+                )
+                if (option == mode) {
+                    Image(painterResource(R.drawable.ic_settings_check), contentDescription = null)
                 }
             }
         }

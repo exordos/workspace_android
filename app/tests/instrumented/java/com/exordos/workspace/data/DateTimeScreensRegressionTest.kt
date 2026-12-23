@@ -112,7 +112,7 @@ class DateTimeScreensRegressionTest {
         server = LoopbackWorkspaceServer { request ->
             val body = when (request.path) {
                 "/api/workspace/v1/messenger/messages/" -> Json.encodeToString(mentions)
-                "/api/workspace/v1/messenger/folders/" -> Json.encodeToString(folders)
+                "/api/workspace/v1/messenger/folders/" -> Json.encodeToString(folders.reversed())
                 "/api/workspace/v1/messenger/drafts/" -> Json.encodeToString(drafts)
                 "/api/workspace/v1/messenger/streams/" -> Json.encodeToString(listOf(stream))
                 else -> "[]"

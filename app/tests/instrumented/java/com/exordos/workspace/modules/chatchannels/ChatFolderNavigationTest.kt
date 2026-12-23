@@ -1,6 +1,7 @@
 package com.exordos.workspace.modules.chatchannels
 
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.hasText
@@ -15,15 +16,24 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.test.swipeUp
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.navigation.compose.rememberNavController
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.exordos.workspace.R
+import com.exordos.workspace.data.ChatSortMode
+import com.exordos.workspace.data.WorkspaceDateTime
+import com.exordos.workspace.data.uio.FolderItemUIO
+import com.exordos.workspace.data.uio.TopicUIO
 import com.exordos.workspace.data.uio.FolderUIO
 import com.exordos.workspace.fixtures.LoopbackWorkspaceServer
 import com.exordos.workspace.fixtures.WorkspaceTestAccount
 import com.exordos.workspace.modules.chooseserver.QueryState
 import com.exordos.workspace.ui.theme.WokspaceTheme
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -47,12 +57,110 @@ class ChatFolderNavigationTest {
     private val general get() = compose.onNodeWithText("General channel")
     private val empty get() = compose.onNodeWithText("Список каналов пуст")
     private val workTab = "Work and team discussions and planning"
+    private val recent = WorkspaceDateTime.apiTimestamp()
     private val date = "2026-01-01T00:00:00Z"
 
     @After fun close() = runBlocking {
         if (::model.isInitialized) withContext(Dispatchers.Main) { model.viewModelScope.cancel() }
         if (::account.isInitialized) account.close()
         if (::server.isInitialized) server.close()
+    }
+
+    @Test fun topicRowsRespondToPreferenceChangesReadReceiptsAndCompletion() {
+        openChat()
+        val active = TopicUIO("active", "Mention", 0, "work-channel", date, 11, 1, false, false,
+            notificationMode = "default")
+        val passive = active.copy(uuid = "quiet", name = "Quiet", updatedAt = recent, unreadCount = 10, activeUnreadCount = 0)
+        runBlocking {
+            account.repo.setInitialTopics(listOf(active, passive))
+            account.repo.updateTopic(active.copy(uuid = "done", name = "Done", isDone = true, unreadCount = 0, activeUnreadCount = 0))
+        }
+        compose.onNodeWithText("Work channel").performClick()
+        fun top(label: String) = compose.onNodeWithText(label).fetchSemanticsNode().boundsInRoot.top
+        compose.waitUntil(5_000) { isChatVisible("Quiet") && isChatVisible("Mention") }
+        assertTrue(top("Quiet") < top("Mention"))
+        compose.onNodeWithTag("active-unread", useUnmergedTree = true).assertTextEquals("1")
+        compose.onNodeWithTag("passive-unread", useUnmergedTree = true).assertTextEquals("10")
+        runBlocking { account.preferences.setChatSortMode(ChatSortMode.UNREAD_FIRST) }
+        compose.waitUntil(5_000) { top("Mention") < top("Quiet") }
+        runBlocking { account.repo.updateTopic(active.copy(unreadCount = 0, activeUnreadCount = 0)) }
+        compose.waitUntil(5_000) { top("Quiet") < top("Mention") }
+        compose.onNodeWithTag("active-unread", useUnmergedTree = true).assertDoesNotExist()
+        val completed = compose.activity.getString(R.string.chat_done_topics)
+        compose.onNodeWithText(completed).performClick()
+        compose.onNodeWithText("Done").assertIsDisplayed()
+        runBlocking { account.repo.updateTopic(passive.copy(isDone = true)) }
+        compose.waitUntil(5_000) { top("Mention") < top("Quiet") }
+    }
+
+    @Test fun completingAnUnreadTopicKeepsItsChatInPlaceAcrossBackgroundAndResume() {
+        openChat(extraChannels = 1)
+        val active = TopicUIO("topic", "Work topic", 0, "work-channel", recent, 1, 1, false, true,
+            notificationMode = "default")
+        val work = compose.onNodeWithTag("messenger-stream-work-channel")
+        val other = compose.onNodeWithTag("messenger-stream-general")
+        val extra = compose.onNodeWithTag("messenger-stream-extra-0")
+        fun extraFirst() = extra.fetchSemanticsNode().boundsInRoot.top < other.fetchSemanticsNode().boundsInRoot.top
+        fun workFirst() = work.fetchSemanticsNode().boundsInRoot.top < other.fetchSemanticsNode().boundsInRoot.top
+        runBlocking {
+            val newer = account.repo.streams.first().single { it.uuid == "general" }
+            account.repo.updateStream(newer.copy(updatedAt = WorkspaceDateTime.apiTimestamp()))
+            account.preferences.setChatSortMode(ChatSortMode.UNREAD_FIRST)
+            account.repo.updateTopic(active)
+        }
+        compose.waitUntil(5_000) { workFirst() }
+        work.performClick()
+        compose.waitUntil(5_000) { isChatVisible("Work topic") }
+        runBlocking { account.repo.updateTopic(active.copy(isDone = true, name = "Completed")) }
+        compose.waitUntil(5_000) { isChatVisible("Completed") }
+        assertTrue(workFirst())
+
+        compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        runBlocking { account.repo.updateTopic(active.copy(isDone = true, name = "Completed while away")) }
+        compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        compose.waitUntil(5_000) { isChatVisible("Completed while away") }
+        assertTrue(workFirst())
+
+        fun select(mode: ChatSortMode) = runBlocking {
+            account.preferences.setChatSortMode(mode)
+            withTimeout(5_000) { model.userViewModel.chatSortMode.first { it == mode } }
+        }
+        // The profile can change modes twice while the chat list has no collector.
+        compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        select(ChatSortMode.ALPHABETICAL)
+        select(ChatSortMode.UNREAD_FIRST)
+        compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        compose.waitUntil(5_000) { !workFirst() && !extraFirst() }
+
+        select(ChatSortMode.ALPHABETICAL)
+        compose.waitUntil(5_000) { extraFirst() }
+        select(ChatSortMode.UNREAD_FIRST)
+        compose.waitUntil(5_000) { !extraFirst() && !workFirst() }
+    }
+
+    @Test fun aMutedChannelCanBeRevealedAndPinningInAllChatsKeepsItVisible() {
+        openChat()
+        runBlocking {
+            val stream = requireNotNull(account.repo.streamDao.findByUuid("work-channel"))
+            account.repo.updateStream(stream.copy(notificationMode = "muted"))
+        }
+        val expand = compose.activity.getString(R.string.chat_collapsed)
+        compose.waitUntil(5_000) { isChatVisible(expand) }
+        compose.onNodeWithText("Work channel").assertDoesNotExist()
+        general.performClick()
+        compose.onNodeWithText(expand).assertDoesNotExist()
+        pages.performTouchInput { swipeRight(startX = width * 0.24f, endX = width * 0.92f) }
+        compose.onNodeWithText(expand).performClick()
+        compose.onNodeWithText("Work channel").assertIsDisplayed()
+        compose.onNodeWithText(compose.activity.getString(R.string.chat_show_less)).performClick()
+        runBlocking {
+            account.repo.folderItemDao.upsert(FolderItemUIO("pin", ALL_FOLDER, "work-channel", "stream", 10,
+                pinnedAt = recent, activeUnreadCount = 0, passiveUnreadCount = 10))
+        }
+        compose.waitUntil(5_000) { isChatVisible("Work channel") }
+        compose.onNodeWithTag("passive-unread", useUnmergedTree = true).assertTextEquals("10")
+        general.assertIsDisplayed()
+        compose.onNodeWithText(expand).assertDoesNotExist()
     }
 
     @Test fun systemFoldersUseTheirOwnMembershipWhenTheServerMarksThemAll() {
@@ -101,6 +209,62 @@ class ChatFolderNavigationTest {
         assertFolder("empty", "Empty folder")
         pages.performTouchInput { swipeRight() }
         assertFolder(ALL_FOLDER, "Everything")
+    }
+
+    @Test fun aCustomFolderSwitchesToGrayWhenTheLastMentionIsRead() {
+        openChat()
+        compose.onNodeWithText(workTab).performClick()
+        assertFolder("work", workTab)
+        fun update(active: Int) = runBlocking {
+            account.repo.didReceiveFolderEvent(
+                """{"uuid":"work","title":"$workTab","system_type":"created","created_at":"$date","unread_count":$active,
+                   "folder_items":[{"uuid":"item","folder_uuid":"work","stream_uuid":"work-channel","chat_type":"stream",
+                   "unread_count":${active + 10},"active_unread_count":$active,"passive_unread_count":10}]}""",
+                "updated",
+            )
+        }
+        val mention = compose.onNodeWithTag("active-unread", useUnmergedTree = true)
+        val ordinary = compose.onNodeWithTag("passive-unread", useUnmergedTree = true)
+        update(1)
+        compose.waitUntil(5_000) { mention.isDisplayed() }
+        mention.assertTextEquals("1")
+        update(0)
+        compose.waitUntil(5_000) { ordinary.isDisplayed() }
+        ordinary.assertTextEquals("10")
+        mention.assertDoesNotExist()
+    }
+
+    @Test fun aLateFolderResponseCannotUndoAReadOrResurrectADeletedFolder() = runBlocking {
+        val requested = CountDownLatch(1)
+        val reply = CountDownLatch(1)
+        fun work(active: Int) = """{"uuid":"work","title":"Work","unread_count":$active,"system_type":"created",
+            "created_at":"$date","folder_items":[{"uuid":"item","folder_uuid":"work","stream_uuid":"work-channel",
+            "chat_type":"stream","unread_count":${active + 10},"active_unread_count":$active,"passive_unread_count":10}]}"""
+        val removed = """{"uuid":"removed","title":"Removed","unread_count":0,"system_type":"created","created_at":"$date"}"""
+        server = LoopbackWorkspaceServer { request ->
+            if (request.path.endsWith("/folders/")) {
+                requested.countDown()
+                check(reply.await(10, TimeUnit.SECONDS))
+                LoopbackWorkspaceServer.Response("[${allFolder()},${work(1)},$removed]")
+            } else LoopbackWorkspaceServer.Response("[]")
+        }
+        account = WorkspaceTestAccount.create(server.url)
+        val repo = account.repo
+        repo.didReceiveFolderEvent(work(1), "created")
+        repo.didReceiveFolderEvent(removed, "created")
+        val reload = async(Dispatchers.IO) { repo.loadFolders() }
+        try {
+            assertTrue(requested.await(5, TimeUnit.SECONDS))
+            repo.didReceiveFolderEvent(work(0), "updated")
+            repo.didReceiveFolderEvent("""{"uuid":"removed"}""", "deleted")
+        } finally {
+            reply.countDown()
+        }
+        reload.await()
+        val item = repo.folderItemDao.observeFolderItems("work").first().single()
+        assertEquals(0, item.activeUnreadCount)
+        assertEquals(10, item.passiveUnreadCount)
+        assertEquals(listOf(ALL_FOLDER, "work"), repo.folders.first().map { it.uuid })
     }
 
     @Test fun aRealtimeBadgeUpdateDoesNotMoveEitherPageUnderTheFinger() {
@@ -321,7 +485,8 @@ class ChatFolderNavigationTest {
             compose.waitUntil(5_000) { compose.onNode(hasText("Everything") and isSelected()).isDisplayed() }
         } else {
             assertFolder(ALL_FOLDER, "Everything")
-            assertTrue(isChatVisible("General channel"))
+            // The folder tab and the background-ordered Room rows arrive independently.
+            compose.waitUntil(5_000) { isChatVisible("General channel") }
         }
     }
 
@@ -330,7 +495,7 @@ class ChatFolderNavigationTest {
             "created_at":"$date","folder_items":[]}"""
 
     private fun stream(uuid: String, title: String, isPrivate: Boolean = false) =
-        """{"uuid":"$uuid","name":"$title","updated_at":"$date","unread_count":0,
+        """{"uuid":"$uuid","name":"$title","updated_at":"$recent","unread_count":0,
             "active_unread_count":0,"passive_unread_count":0,"private":$isPrivate,"color":0,
             "notification_mode":"all_messages"}"""
 

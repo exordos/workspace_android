@@ -456,7 +456,7 @@ private fun FolderList(
                     )
                     if (unreadCount > 0) {
                         Text(
-                            text = "${unreadCount}",
+                            text = formatUnread(unreadCount),
                             color = LocalWorkspaceColorsPalette.current.noticeOnBadge,
                             fontSize = 14.sp,
                             fontFamily = InterFontFamily,

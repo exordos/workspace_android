@@ -1,5 +1,7 @@
 package com.exordos.workspace.modules.chatchannels
 
+import com.exordos.workspace.data.ChatSortMode
+import java.util.Locale
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import com.exordos.workspace.data.uio.StreamUIO
@@ -16,21 +18,25 @@ class ActivityTimestampTest {
     @Test fun `stream activity compares instants across midnight and offsets`() {
         val early = stream("early", "2026-10-30T00:15:00+03:00")
         val late = stream("late", "2026-10-29T21:30:00Z")
-        val items = listOf(early, late)
-        assertEquals(listOf("late", "early"), items.sortedByActivity(lastMessages = emptyList()).map { it.uuid })
-        assertEquals(listOf("late", "early"), items.sortedForInbox(lastMessages = emptyList()).map { it.uuid })
-        assertEquals("early", items.map { if (it.uuid == "early") it.copy(activeUnreadCount = 1) else it }
-            .sortedForInbox(lastMessages = emptyList()).first().uuid)
+        fun sorted(mode: ChatSortMode, topics: List<TopicUIO> = emptyList()): List<String> {
+            val chats = sidebarChats(listOf(early, late), topics, emptyList(), mode)
+            return orderFolder(chats, emptyList(), true, mode, Locale.US).map { it.chat.stream.uuid }
+        }
+        assertEquals(listOf("late", "early"), sorted(ChatSortMode.LAST_MESSAGE))
+        assertEquals(listOf("late", "early"), sorted(ChatSortMode.UNREAD_FIRST))
+        val active = topic("active", early.updatedAt).copy(streamUuid = early.uuid, unreadCount = 1, activeUnreadCount = 1)
+        assertEquals("early", sorted(ChatSortMode.UNREAD_FIRST, listOf(active)).first())
     }
 
     @Test fun `topic activity compares instants while retaining mute and unread rules`() {
         val early = topic("early", "2026-10-30T00:15:00+03:00")
         val late = topic("late", "2026-10-29T21:30:00Z")
         val items = listOf(early, late)
-        assertEquals(listOf("late", "early"), items.topicsSortedByActivity(lastMessages = emptyList()).map { it.uuid })
-        assertEquals(listOf("late", "early"), items.topicsSortedForInbox(lastMessages = emptyList()).map { it.uuid })
-        assertEquals("early", items.map { if (it.uuid == "late") it.copy(notificationMode = "mute") else it }
-            .topicsSortedByActivity(lastMessages = emptyList()).first().uuid)
+        for (mode in ChatSortMode.entries) {
+            assertEquals(listOf("late", "early"), orderTopics(items, "all_messages", mode, emptyMap()).map { it.uuid })
+        }
+        val muted = listOf(early, late.copy(notificationMode = "mute"))
+        assertEquals("early", orderTopics(muted, "all_messages", ChatSortMode.LAST_MESSAGE, emptyMap()).first().uuid)
     }
 
     private fun stream(id: String, date: String) =

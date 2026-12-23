@@ -20,7 +20,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.ui.res.stringResource
 import androidx.compose.runtime.Composable
@@ -67,6 +66,8 @@ fun ChatChannel(
     currentlySelectedFolder: FolderUIO?,
     currentlySelectedStream: StreamUIO?,
     onChatNumberToAddChange: (StreamUIO?) -> Unit,
+    activeUnread: Int,
+    passiveUnread: Int,
     enabled: Boolean = true,
     selectingRecipient: Boolean = false,
     onClick: () -> Unit
@@ -197,22 +198,7 @@ fun ChatChannel(
                 horizontalAlignment = Alignment.End,
                 verticalArrangement = Arrangement.Center
             ) {
-                val unreadCount = if (item.activeUnreadCount > 0) item.activeUnreadCount else item.passiveUnreadCount
-                if (item.unreadCount > 0) {
-                    val backgroundColor = if (item.activeUnreadCount > 0) LocalWorkspaceColorsPalette.current.noticeBase else LocalWorkspaceColorsPalette.current.noticeDisable
-                    Text(
-                        text = "${unreadCount}",
-                        color = LocalWorkspaceColorsPalette.current.noticeOnBadge,
-                        fontSize = 12.sp,
-                        fontFamily = InterFontFamily,
-                        modifier = Modifier
-                            .background(
-                                color = backgroundColor,
-                                shape = RoundedCornerShape(100.dp)
-                            )
-                            .padding(horizontal = 8.dp)
-                    )
-                }
+                UnreadBadge(activeUnread, passiveUnread)
                 Spacer(modifier = Modifier.weight(1f))
                 if (lastMessage != null) {
                     val messageTime = WorkspaceDateTime.formatTime(encryptedPreview?.createdAt ?: lastMessage.createdAt)
@@ -240,71 +226,11 @@ fun ChatChannel(
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(
-                    onClick = {
-                        if (item.notificationMode != "mentions_only") {
-                            scope.launch {
-                                viewModel.setStreamNotificationMode(item.uuid,"mentions_only")
-                            }
-                        }
-                    },
-                    modifier = Modifier
-                        .background(
-                            if (item.notificationMode == "mentions_only") LocalWorkspaceColorsPalette.current.cardBackgroundBase else LocalWorkspaceColorsPalette.current.background,
-                            RoundedCornerShape(8.dp)
-                        )
-                        .padding(horizontal = 24.dp)
-                ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.ic_mentions_small),
-                        contentDescription = null,
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
-                IconButton(
-                    onClick = {
-                        if (item.notificationMode != "muted") {
-                            scope.launch {
-                                viewModel.setStreamNotificationMode(item.uuid,"muted")
-                            }
-                        }
-                    },
-                    modifier = Modifier
-                        .background(
-                            if (item.notificationMode == "muted") LocalWorkspaceColorsPalette.current.cardBackgroundBase else LocalWorkspaceColorsPalette.current.background,
-                            RoundedCornerShape(8.dp)
-                        )
-                        .padding(horizontal = 24.dp)
-                ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.ic_notifications_off_small),
-                        contentDescription = null,
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
-                IconButton(
-                    onClick = {
-                        if (item.notificationMode != "all_messages") {
-                            scope.launch {
-                                viewModel.setStreamNotificationMode(item.uuid,"all_messages")
-                            }
-                        }
-                    },
-                    modifier = Modifier
-                        .background(
-                            if (item.notificationMode == "all_messages") LocalWorkspaceColorsPalette.current.cardBackgroundBase else LocalWorkspaceColorsPalette.current.background,
-                            RoundedCornerShape(8.dp)
-                        )
-                        .padding(horizontal = 24.dp)
-                ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.ic_notifications_small),
-                        contentDescription = null,
-                        modifier = Modifier.size(24.dp)
-                    )
+                NotificationOptions(item.chatOptions, item.notificationMode) { mode ->
+                    scope.launch { viewModel.setStreamNotificationMode(item.uuid, mode) }
                 }
             }
-            if (item.unreadCount > 0) {
+            if (activeUnread > 0 || passiveUnread > 0) {
                 DropdownMenuItem(
                     text = {
                         Row(

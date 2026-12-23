@@ -37,6 +37,7 @@ This map describes covered contracts; it does not establish full line coverage.
 | Event URL, cursor, retries, missed events, stale history | `RealtimeTransportPolicyTest`, `RealtimeRecoveryInstrumentedTest`, `MessageHistorySnapshotTest` |
 | Member snapshots, late responses, user search | `StreamMembershipStateTest`, `StreamMembershipInstrumentedTest`, `UserSearchTest` |
 | Ordinary/direct/encrypted stream creation without legacy `source`, canonical key metadata and one selected member | `AddStreamRequestContractTest`, `WorkspaceRequestHttpContractTest#streamCreationUsesSupportedFieldsWithTheProductionJsonConfiguration`, `EncryptedChatRuntimeInstrumentedTest#createEncryptedStreamFinalizesKeyAndInvitationRetryDoesNotCreateAnotherStream` |
+| Chat ordering, completion holds, folder pins, active and gray badges, persisted sort mode | `DesktopSidebarParityTest`, `ActivityTimestampTest`, `ChatFolderNavigationTest`, `SidebarSettingsTest`, `StreamAvatarMigrationTest` |
 | Active unread, topic overrides, first unread message, folders | `InboxUnreadTest`, `InboxInstrumentedTest`, `NotificationIndicatorRepositoryTest` |
 | Markdown, URNs, links, snapshots, bounded quotes | `UrnParserTest`, `MarkdownAttachmentUrnParsingTest`, `ForwardedQuoteParsingTest`, `MessageQuote*Test`, `ChatHistoryPresentationTest` |
 | Native text selection and clipboard contents for incoming/own formatted messages and quotes, link taps and whole-message selection | `MessageTextSelectionUiTest` |
@@ -136,9 +137,11 @@ trailing newline and must not break formatting checks on source files.
 5. Test updating without uninstalling on an isolated installation. Record the
    application UID, first install time, authenticated account, cached message
    and ability to read a synthetic chat key. Use the same signing identity
-   throughout. Confirm that the encrypted outbox has no pending sends or
-   cleanup entries before installing the previous engine with a higher version
-   code. A clean-queue fallback does not verify rollback with queued work.
+   throughout. Before installing a fallback, verify that it supports Room
+   schema 3 and uses the same package and a higher version code. A schema-2
+   engine cannot open a migrated cache, even with an empty outbox. Drain pending
+   sends and cleanup entries before testing a fallback without outbox support.
+   A clean-queue fallback does not verify rollback with queued work.
    Local signing does not exercise Play delivery.
 6. For notification acceptance record the receipt, system notification card,
    tap destination and resulting unread counters separately. Distinguish a

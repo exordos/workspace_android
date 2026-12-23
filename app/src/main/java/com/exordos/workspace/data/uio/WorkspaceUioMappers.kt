@@ -49,6 +49,7 @@ fun Stream.toUio(): StreamUIO = StreamUIO(
     description = description,
     inviteOnly = inviteOnly,
     announce = announce,
+    createdAt = createdAt,
     avatar = if (!isPrivate && directUserUuid == null && providerIdentity?.startsWith("dm:") != true) {
         UrnParser.canonicalStreamAvatar(avatar)
     } else null,
@@ -118,6 +119,10 @@ fun FolderItem.toUio(): FolderItemUIO = FolderItemUIO(
     chatType = chatType,
     unreadCount = unreadCount,
     folder = folder,
+    pinnedAt = pinnedAt,
+    orderIndex = orderIndex,
+    activeUnreadCount = activeUnreadCount,
+    passiveUnreadCount = passiveUnreadCount,
 )
 
 fun StreamBindingResponseData.toUio(): StreamBindingUIO = StreamBindingUIO(
