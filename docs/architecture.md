@@ -308,7 +308,11 @@ Concurrent paths require explicit reconciliation:
 Cryptography is split between `data/crypto/` (format and storage),
 `EncryptedChatSession` (exchanges and decisions), and `EncryptedChatRuntime`
 (UI/repository binding). `EventsRepository` retains ciphertext; decrypted
-messages and previews form a separate projection. Reading or changing keys
+messages and previews form a separate projection. The chat list skips history
+when no encrypted row is visible. For visible rows it reads the current wire
+message and, for service events, selects the previous encrypted message by
+timestamp and UUID before loading its body. The stream information screen
+reads only key announcements for that stream. Reading or changing keys
 requires a verified `/me`, current credentials, and membership. Logout, context
 changes, revoked access, and local key deletion invalidate the associated
 presentation. See [encrypted-chats.md](encrypted-chats.md) for the full contract.
