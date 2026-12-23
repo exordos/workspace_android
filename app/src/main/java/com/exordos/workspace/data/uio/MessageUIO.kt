@@ -205,8 +205,14 @@ interface LastMessageDao {
     @Query("DELETE FROM LastMessageUIO WHERE streamUuid = :streamUuid")
     suspend fun deleteByStream(streamUuid: String)
 
-    @Query("SELECT * FROM LastMessageUIO")
-    fun observeLastMessages(): Flow<List<LastMessageUIO>>
+    @Query("""
+        SELECT * FROM LastMessageUIO WHERE uuid IN (
+            SELECT lastMessageUuid FROM StreamUIO
+            UNION
+            SELECT lastMessageUuid FROM TopicUIO
+        )
+    """)
+    suspend fun loadReferencedPreviews(): List<LastMessageUIO>
 
     @Query("SELECT COUNT(*) FROM LastMessageUIO")
     fun countObjects(): Int

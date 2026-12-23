@@ -145,6 +145,35 @@ class DesktopSidebarParityTest {
         assertEquals(Instant.parse(late), released.activity.time)
     }
 
+    @Test fun completionKeepsTheOldStreamTimeAfterBothPreviewPointersMove() {
+        val mode = ChatSortMode.UNREAD_FIRST
+        val open = topic("open", early, active = 1)
+        val other = topic("other", early)
+        val muted = topic("muted", late, mode = "mute")
+        val chat = room().copy(lastMessageUuid = muted.lastMessageUuid)
+        val start = sidebarChats(listOf(chat), listOf(open, other, muted),
+            listOf(lastMessage("open", "room", early), lastMessage("muted", "room", late)), mode)
+        assertEquals(Instant.parse(early), start.getValue("room").activity.time)
+
+        val quiet = muted.copy(lastMessageUuid = "msg-quiet")
+        val next = chat.copy(lastMessageUuid = quiet.lastMessageUuid)
+        val quietHead = lastMessage("quiet", "room", "2026-12-01T12:00:00Z")
+        fun refresh(id: String, at: String, previous: Map<String, SidebarChat>) =
+            sidebarChats(listOf(next), listOf(open.copy(isDone = true), other.copy(lastMessageUuid = "msg-$id"), quiet),
+                listOf(lastMessage("open", "room", early), lastMessage(id, "room", at), quietHead), mode,
+                previous = previous)
+
+        // The 11:00 preview is no longer referenced. Only its timestamp must survive.
+        val held = refresh("middle", "2026-12-01T10:30:00Z", start)
+        assertEquals(start.getValue("room").activity, held.getValue("room").activity)
+        val stillHeld = refresh("later", "2026-12-01T10:45:00Z", held)
+        assertEquals(start.getValue("room").activity, stillHeld.getValue("room").activity)
+        val released = refresh("fresh", late, stillHeld).getValue("room")
+        assertNull(released.hold)
+        assertFalse(released.activity.unread)
+        assertEquals(Instant.parse(late), released.activity.time)
+    }
+
     @Test fun folderPinsAndOrderAreLocalAndMissingHeadsAreNotEmptyChats() {
         val streams = listOf(room("unknown").copy(lastMessageUuid = "pending"), room("created").copy(createdAt = late),
             room("one"), room("two"), room("muted", "muted"))

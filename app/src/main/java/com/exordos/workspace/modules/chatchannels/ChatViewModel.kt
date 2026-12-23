@@ -26,6 +26,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.filter
@@ -111,6 +112,7 @@ class ChatViewModel(
     private data class ChatListData(
         val repository: EventsRepository,
         val users: Map<String, UserUIO>,
+        val catalog: EventsRepository.SidebarCatalog,
         val lastMessages: Map<String, LastMessageUIO>,
         val messages: List<MessageUIO>,
     )
@@ -118,9 +120,10 @@ class ChatViewModel(
     private val chatListData = eventsRepo.flatMapLatest { repo ->
         if (repo == null) return@flatMapLatest flowOf(null)
         val data: Flow<ChatListData?> = combine(
-            repo.users, repo.lastMessageDao.observeLastMessages(), repo.messages,
-        ) { users, lastMessages, messages ->
-            ChatListData(repo, users.associateBy(UserUIO::uuid), lastMessages.associateBy(LastMessageUIO::uuid), messages)
+            repo.users, repo.sidebarCatalog, repo.messages,
+        ) { users, catalog, messages ->
+            ChatListData(repo, users.associateBy(UserUIO::uuid), catalog,
+                catalog.previews.associateBy(LastMessageUIO::uuid), messages)
         }
         data.onStart { emit(null) }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
@@ -269,16 +272,15 @@ class ChatViewModel(
         folder: String?,
         searching: Boolean,
     ): Flow<Map<String, SidebarChat>> {
-        val previews = chatListData.map { data ->
-            data?.takeIf { it.repository === repo }?.let { it.users to it.lastMessages }
+        val inputs = chatListData.mapNotNull { data ->
+            data?.takeIf { it.repository === repo }?.let { it.users to it.catalog }
         }.distinctUntilChanged().flowOn(Dispatchers.Default)
-        return combine(repo.streams, repo.topics, previews, repo.currentUser) { streams, topics, heads, owner ->
+        return combine(inputs, repo.currentUser) { (users, catalog), owner ->
             val key = SidebarKey(repo, owner?.uuid, mode, folder, searching)
             val previous = sidebarSnapshot?.takeIf { it.first == key }?.second.orEmpty()
             val chats = withContext(Dispatchers.Default) {
                 sidebarChats(
-                    streams, topics, heads?.second.orEmpty().values, mode,
-                    heads?.first.orEmpty(), owner?.uuid, previous,
+                    catalog.streams, catalog.topics, catalog.previews, mode, users, owner?.uuid, previous,
                 )
             }
             if (userViewModel.chatSortMode.value == mode) sidebarSnapshot = key to chats

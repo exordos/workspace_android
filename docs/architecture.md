@@ -94,7 +94,10 @@ explicit active count so push reconciliation can retry an incomplete response
 without retiring a notification.
 
 `ChatViewModel.sidebar` combines Room streams, topics and message heads for
-one repository. Completing an open, unmuted topic keeps the chat's previous
+one repository. Room loads only previews referenced by a stream or topic.
+A single read transaction pairs stream and topic pointers with their previews.
+Moving either pointer refreshes the list without deleting older cached rows.
+Completing an open, unmuted topic keeps the chat's previous
 unread priority and activity until reopening, newer active traffic or a change
 of list or sort mode. The ViewModel retains this position when collection
 stops in the background. The hold is scoped to the current account and list,

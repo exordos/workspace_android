@@ -18,6 +18,7 @@ import androidx.room3.Database
 import androidx.room3.Room
 import androidx.room3.RoomDatabase
 import androidx.room3.migration.Migration
+import androidx.room3.withReadTransaction
 import androidx.room3.withWriteTransaction
 import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.driver.AndroidSQLiteDriver
@@ -815,7 +816,23 @@ class EventsRepository(
     }
 
 
-    val lastMessages: Flow<List<LastMessageUIO>> = lastMessageDao.observeLastMessages()
+    internal data class SidebarCatalog(
+        val streams: List<StreamUIO>,
+        val topics: List<TopicUIO>,
+        val previews: List<LastMessageUIO>,
+    )
+
+    // A completion can freeze the previous activity. Never pair old pointers with
+    // a new set of previews while processing the same catalog update.
+    internal val sidebarCatalog = db.invalidationTracker
+        .createFlow("StreamUIO", "TopicUIO", "LastMessageUIO")
+        .map {
+            db.withReadTransaction {
+                SidebarCatalog(streamDao.loadStreams(), topicDao.loadTopics(), lastMessageDao.loadReferencedPreviews())
+            }
+        }
+
+    val lastMessages: Flow<List<LastMessageUIO>> = sidebarCatalog.map { it.previews }
 
     suspend fun addLastMessage(newMessage: LastMessageUIO) {
         lastMessageDao.upsert(newMessage)
