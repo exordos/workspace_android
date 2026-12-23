@@ -34,6 +34,7 @@ data class StreamUIO(
     val inviteOnly: Boolean = false,
     val announce: Boolean = false,
     val avatar: String? = null,
+    val createdAt: String? = null,
 ) {
 //    fun displayableName(participant: UserUIO? = directUser): String =
 //        participant?.takeIf { it.uuid == directUserUuid }

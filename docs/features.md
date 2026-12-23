@@ -9,7 +9,7 @@ is tracked separately. Source paths refer to the main Kotlin package
 | Organizations and login | Add a Workspace address, login/password, OTP, project selection, multiple connections, switching, relogin, and logout | `modules/chooseserver`, `login`, `otp`, `projects`, `profile`; `data/UserDataRepository.kt` |
 | Session refresh | Refresh on 401, coalesce concurrent refreshes, reject late responses from another login | `data/remote/WorkspaceAPIClient.kt`, `ProtectedRequestAuthentication.kt` |
 | Transport security | HTTPS/WSS for remote API, realtime and avatars, including redirects; exact loopback exceptions for local development | `data/remote/WorkspaceHttpClient.kt` |
-| Conversation catalog | Messenger is the default tab when opening a Workspace project. It lists channels and direct conversations with the last message, unread badges, search, and unread-first ordering. | `MainActivity.kt`, `modules/chatchannels`, `creationbase` |
+| Conversation catalog | Messenger is the default tab when opening a Workspace project. It lists channels and direct conversations with the last message, unread badges, search, and three ordering options. | `MainActivity.kt`, `modules/chatchannels`, `creationbase` |
 | Channels and members | Create channels/direct conversations, select and add members, open the channel profile from the conversation title or menu, browse its description and participants in separate tabs, and manage notifications; protected settings and roles | `modules/createstream`, `createdirectstream`, `adduserstostream`, `streaminfo` |
 | Topics | List, create, open conversations, mark done, set notification modes | `modules/topics`, `ui/CreateTopic.kt`, notification/done DTOs |
 | Channel pictures | Channel pictures appear in the chat list, conversation header, and channel information. They update in real time, and protected channels keep their lock badge. | `modules/streaminfo`, `ui/Avatar*` |
@@ -29,6 +29,26 @@ is tracked separately. Source paths refer to the main Kotlin package
 | Events | WebSocket replay, backoff, HTTP probing, expired cursor recovery, open-chat history recovery | `data/EventsRepository.kt`, `MessageHistorySnapshot.kt` |
 | Push | Firebase service, Android notification channel, navigation through notification intents | `data/MyFirebaseMessagingService.kt`, `MainActivity.kt` |
 | Calls | Create a link/room, launch the Jitsi SDK from a chat/channel information screen, send a call-link message | `CallMessageView.kt`, `ChatDialogScreen.kt`, `streaminfo` |
+
+## Chat and topic order
+
+Choose **Profile → Appearance** to sort by last message, unread first or name.
+Pins apply within the current folder. Pinned and unpinned chats each put fully
+muted chats last. Names use the device language and numeric order. Topic order
+always uses recent activity within open, muted and completed groups. Unread
+first promotes open, unmuted topics with active unread messages and their
+chats. A larger count gives no additional priority.
+
+Search and the share picker show matching destinations without collapsing
+them. Otherwise, fully muted chats and channels inactive for 180 days can be
+expanded below the list. Pins and the current conversation stay visible.
+A direct conversation stays visible regardless of age unless fully muted.
+Expand the topic preview to see more open topics and then completed topics.
+
+The badge shows the active count, or the passive count in gray when there
+are no active messages. A muted channel can have exceptions for a topic's
+mentions or all messages. Direct chat controls offer all messages or mute.
+The [push delivery rules](mobile-push.md) remain independent of list updates.
 
 ## Selecting message text
 

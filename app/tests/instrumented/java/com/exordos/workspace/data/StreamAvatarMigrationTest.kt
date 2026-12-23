@@ -16,11 +16,22 @@ class StreamAvatarMigrationTest {
         AndroidSQLiteDriver().open(":memory:").use { connection ->
             connection.execSQL("CREATE TABLE StreamUIO (uuid TEXT NOT NULL PRIMARY KEY, name TEXT NOT NULL)")
             connection.execSQL("INSERT INTO StreamUIO (uuid, name) VALUES ('stream', 'Existing channel')")
+            connection.execSQL("CREATE TABLE FolderItemUIO (uuid TEXT NOT NULL PRIMARY KEY, unreadCount INTEGER NOT NULL)")
+            connection.execSQL("INSERT INTO FolderItemUIO VALUES ('item', 10)")
             streamAvatarMigration.migrate(connection)
-            connection.prepare("SELECT name, avatar FROM StreamUIO WHERE uuid = 'stream'").use { row ->
+            sidebarMigration.migrate(connection)
+            connection.prepare(
+                "SELECT unreadCount, pinnedAt, orderIndex, activeUnreadCount, passiveUnreadCount FROM FolderItemUIO"
+            ).use { row ->
+                assertTrue(row.step())
+                assertEquals(10L, row.getLong(0))
+                for (column in 1..4) assertTrue(row.isNull(column))
+            }
+            connection.prepare("SELECT name, avatar, createdAt FROM StreamUIO WHERE uuid = 'stream'").use { row ->
                 assertTrue(row.step())
                 assertEquals("Existing channel", row.getText(0))
                 assertTrue(row.isNull(1))
+                assertTrue(row.isNull(2))
             }
         }
     }

@@ -70,6 +70,24 @@ class EncryptedTopicPushTest {
         assertEquals(listOf(route), updates)
     }
 
+    @Test fun passiveGrowthDoesNotAlertOrReopenAClosedTopic() {
+        val inbox = PushInbox(context)
+        val now = System.currentTimeMillis()
+        val generation = "00000000-0000-0000-0000-00000000000b"
+        fun update(epoch: Long, total: Int, active: Int) =
+            inbox.updateTopic(route, now, total, active, epoch, generation)
+
+        assertEquals(false, update(1, 10, 0))
+        assertNull(inbox.resolve(route.identity))
+        assertEquals(true, update(2, 11, 1))
+        assertEquals(false, update(3, 12, 1))
+        assertEquals(false, update(4, 11, 0))
+        assertNull(inbox.resolve(route.identity))
+        assertEquals(false, update(5, 12, 0))
+        assertNull(update(2, 11, 1))
+        assertNull(inbox.resolve(route.identity))
+    }
+
     @Test fun oneCardTracksTheFirstUnreadAndZeroClosesIt() {
         assertTrue(receive("first"))
         await { card()?.notification?.number == 2 }

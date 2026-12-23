@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import com.exordos.workspace.data.ChatSortMode
 import com.exordos.workspace.data.ServerRepository
 import com.exordos.workspace.data.ServerConfig
 import com.exordos.workspace.data.TokenPair
@@ -29,8 +30,8 @@ class UserViewModel(
     val selectedServerId: StateFlow<String?> = repo.selectedServerIdFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
-    val streamsOrderIsUnreadFirst: StateFlow<Boolean> = repo.isUnreadFirst
-        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+    val chatSortMode = repo.chatSortMode
+        .stateIn(viewModelScope, SharingStarted.Eagerly, ChatSortMode.LAST_MESSAGE)
     private val serversSharing = repo.serversFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val servers: StateFlow<List<ServerConfig>> = serversSharing
@@ -113,9 +114,9 @@ class UserViewModel(
         removeServer(currentServerUuid)
     }
 
-    fun setStreamsOrderIsUnreadFirst(isUnreadFirst: Boolean) {
+    fun setChatSortMode(mode: ChatSortMode) {
         viewModelScope.launch {
-            repo.setStreamsOrderIsUnreadFirst(isUnreadFirst)
+            repo.setChatSortMode(mode)
         }
     }
 

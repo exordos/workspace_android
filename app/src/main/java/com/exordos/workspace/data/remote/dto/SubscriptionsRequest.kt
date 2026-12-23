@@ -24,8 +24,8 @@ class StreamsRequest(): UIORequest<EmptyRequestData, List<Stream>, List<StreamUI
 data class Stream(
     val uuid: String,
     @SerialName("unread_count") val unreadCount: Int,
-    @SerialName("active_unread_count") val activeUnreadCount: Int,
-    @SerialName("passive_unread_count") val passiveUnreadCount: Int,
+    @SerialName("active_unread_count") val activeUnreadCount: Int = unreadCount,
+    @SerialName("passive_unread_count") val passiveUnreadCount: Int = 0,
     @SerialName("updated_at") val updatedAt: String,
     val name: String,
     @SerialName("private") val isPrivate: Boolean,
@@ -46,4 +46,5 @@ data class Stream(
     val announce: Boolean = false,
     val avatar: String? = null,
     @SerialName("provider_identity") val providerIdentity: String? = null,
+    @SerialName("created_at") val createdAt: String? = null,
 )

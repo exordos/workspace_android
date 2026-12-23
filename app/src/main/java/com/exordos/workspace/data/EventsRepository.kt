@@ -144,6 +144,16 @@ internal val streamAvatarMigration = object : Migration(1, 2) {
     }
 }
 
+internal val sidebarMigration = object : Migration(2, 3) {
+    override suspend fun migrate(connection: SQLiteConnection) {
+        connection.execSQL("ALTER TABLE StreamUIO ADD COLUMN createdAt TEXT")
+        connection.execSQL("ALTER TABLE FolderItemUIO ADD COLUMN pinnedAt TEXT")
+        connection.execSQL("ALTER TABLE FolderItemUIO ADD COLUMN orderIndex INTEGER")
+        connection.execSQL("ALTER TABLE FolderItemUIO ADD COLUMN activeUnreadCount INTEGER")
+        connection.execSQL("ALTER TABLE FolderItemUIO ADD COLUMN passiveUnreadCount INTEGER")
+    }
+}
+
 @Database(
     entities = [
         UserUIO::class,
@@ -157,7 +167,7 @@ internal val streamAvatarMigration = object : Migration(1, 2) {
         MessageUIO::class,
         MessageReactionUIO::class,
     ],
-    version = 2
+    version = 3
 )
 
 @ColumnTypeConverters(MapConverters::class)
@@ -190,7 +200,7 @@ class EventsRepository(
     val db =
         Room.databaseBuilder<AppDatabase>(context, repositoryDatabaseName(config))
             .setDriver(AndroidSQLiteDriver())
-            .addMigrations(streamAvatarMigration)
+            .addMigrations(streamAvatarMigration, sidebarMigration)
             .build()
 
     internal fun matchesServerConfiguration(server: ServerConfig): Boolean =
@@ -229,6 +239,7 @@ class EventsRepository(
     private val openConversation = MutableStateFlow<OpenConversation?>(null)
     private var historyGeneration = 0L
     private val streamRemovalRevisions = mutableMapOf<String, Long>()
+    private val folderRevisions = mutableMapOf<String, Long>()
     private val streamBindingRevisions = mutableMapOf<Pair<String, String>, Long>()
 
     fun streamBindingRevision(streamUuid: String, userUuid: String): Long = synchronized(realtimeStateLock) {
@@ -818,12 +829,20 @@ class EventsRepository(
         lastMessageDao.upsert(newList)
     }
 
-    val folders: Flow<List<FolderUIO>> = folderDao.observeFolders()
+    val folders: Flow<List<FolderUIO>> = folderDao.observeFolders().map { rows ->
+        rows.sortedWith(compareBy<FolderUIO> { WorkspaceDateTime.parse(it.creationDate) }.thenBy { it.uuid })
+    }
+
+    private fun noteFolderChange(uuid: String) = synchronized(realtimeStateLock) {
+        folderRevisions[uuid] = (folderRevisions[uuid] ?: 0L) + 1
+    }
+
     private suspend fun storeFolder(snapshot: FolderSnapshot) {
         db.withWriteTransaction {
             folderDao.upsert(snapshot.folder)
             folderItemDao.deleteByFolder(snapshot.folder.uuid)
             folderItemDao.upsert(snapshot.items)
+            noteFolderChange(snapshot.folder.uuid)
         }
         _currentlySelectedFolder.update { selected ->
             if (selected?.uuid == snapshot.folder.uuid) snapshot.folder else selected
@@ -834,8 +853,9 @@ class EventsRepository(
         db.withWriteTransaction {
             folderItemDao.deleteByFolder(folderUuid)
             folderDao.deleteByUuid(folderUuid)
+            noteFolderChange(folderUuid)
         }
-        val first = folders.first().minByOrNull { WorkspaceDateTime.parse(it.creationDate) }
+        val first = folders.first().firstOrNull()
         _currentlySelectedFolder.update { selected ->
             if (selected?.uuid == folderUuid) first else selected
         }
@@ -1428,19 +1448,36 @@ class EventsRepository(
     }
     suspend fun loadFolders() {
         val webSocketClient = client ?: return
+        val before = synchronized(realtimeStateLock) { folderRevisions.toMap() }
         val response = webSocketClient.performRequest(FoldersRequest(), serverId)
         when(response) {
             is ApiResult.Success -> {
-                val sortedFolders = response.value.sortedBy { WorkspaceDateTime.parse(it.folder.creationDate) }
                 db.withWriteTransaction {
-                    folderItemDao.deleteAll()
-                    folderDao.deleteAll()
-                    folderDao.upsert(sortedFolders.map { it.folder })
-                    folderItemDao.upsert(sortedFolders.flatMap { it.items })
+                    // A realtime update or deletion after the GET started wins for that folder.
+                    val changed = synchronized(realtimeStateLock) {
+                        folderRevisions.filter { (id, revision) -> before[id] != revision }.keys.toList()
+                    }
+                    val fresh = response.value.filterNot { it.folder.uuid in changed }
+                    if (changed.isEmpty()) {
+                        folderItemDao.deleteAll()
+                        folderDao.deleteAll()
+                    } else {
+                        folderItemDao.deleteExcept(changed)
+                        folderDao.deleteExcept(changed)
+                    }
+                    folderDao.upsert(fresh.map { it.folder })
+                    folderItemDao.upsert(fresh.flatMap { it.items })
                 }
-                val selected = currentlySelectedFolder.value?.uuid
-                _currentlySelectedFolder.value = (sortedFolders.firstOrNull { it.folder.uuid == selected }
-                    ?: sortedFolders.firstOrNull())?.folder
+                val current = folders.first()
+                // Tabs use a stable ID tie-break, but initial selection follows the server on equal dates.
+                val order = response.value.mapIndexed { index, item -> item.folder.uuid to index }.toMap()
+                val initial = current.minWithOrNull(
+                    compareBy<FolderUIO> { WorkspaceDateTime.parse(it.creationDate) }
+                        .thenBy { order[it.uuid] ?: Int.MAX_VALUE }
+                )
+                _currentlySelectedFolder.update { selected ->
+                    current.firstOrNull { it.uuid == selected?.uuid } ?: initial
+                }
                 loadStreamBindings()
             }
 

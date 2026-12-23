@@ -43,4 +43,14 @@
     <string name="incoming_share_account_changed">The Workspace account changed. Share the content again to choose a recipient.</string>
     <string name="incoming_share_attachment_limit">A message can contain up to 32 attachments.</string>
     <string name="incoming_share_too_much_text">The shared message is too long. Shorten the text and try again.</string>
+    <string name="chat_sort_title">Chat and topic order</string>
+    <string name="chat_sort_recent">By last message</string>
+    <string name="chat_sort_unread">Unread first</string>
+    <string name="chat_sort_name">By name</string>
+    <string name="chat_collapsed">Inactive and muted chats</string>
+    <string name="chat_inherit">Use chat settings</string>
+    <string name="chat_follow">Follow topic</string>
+    <string name="chat_more_topics">Show more topics</string>
+    <string name="chat_done_topics">Show completed topics</string>
+    <string name="chat_show_less">Show less</string>
 </resources>

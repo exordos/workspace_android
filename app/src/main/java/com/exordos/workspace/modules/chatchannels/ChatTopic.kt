@@ -69,6 +69,8 @@ fun ChatTopic(
     var menuExpanded by remember { mutableStateOf(false) }
     val lastMessage = lastMessages[item.lastMessageUuid]
     val scope = rememberCoroutineScope()
+    val options = stream.topicOptions(item.notificationMode)
+    val choice = options.choice(item.notificationMode)
     Box {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -160,39 +162,20 @@ fun ChatTopic(
                 horizontalAlignment = Alignment.End,
                 verticalArrangement = Arrangement.Center
             ) {
-                if (item.unreadCount > 0) {
-                    Text(
-                        text = "${item.unreadCount}",
-                        color = LocalWorkspaceColorsPalette.current.noticeOnBadge,
-                        fontSize = 14.sp,
-                        fontFamily = InterFontFamily,
-                        modifier = Modifier
-                            .background(
-                                color = if (item.notificationMode == "mute") LocalWorkspaceColorsPalette.current.noticeDisable else LocalWorkspaceColorsPalette.current.noticeBase,
-                                shape = RoundedCornerShape(100.dp)
-                            )
-                            .padding(horizontal = 8.dp)
-                    )
-                }
+                UnreadBadge(item.activeUnreadCount, item.unreadCount - item.activeUnreadCount)
                 Spacer(modifier = Modifier.weight(1f))
                 if (onRecipientSelected == null) {
-                    IconButton(onClick = {
-                        scope.launch {
-                            viewModel.setNextNotificationMode(item)
-                        }
+                    IconButton(enabled = enabled, onClick = {
+                        val next = options[(options.indexOf(choice) + 1) % options.size]
+                        scope.launch { viewModel.setTopicNotificationMode(item.uuid, next.mode) }
                     }) {
-                        val imageName = when (item.notificationMode) {
-                            "mute" -> R.drawable.ic_notifications_off_small
-                            "follow" -> R.drawable.ic_volume_small
-                            else -> R.drawable.ic_notifications_small
-                        }
                         Box(
                             modifier = Modifier.fillMaxSize(),
                             contentAlignment = Alignment.CenterEnd
                         ) {
                             Image(
-                                painter = painterResource(id = imageName),
-                                contentDescription = null,
+                                painter = painterResource(id = choice.icon),
+                                contentDescription = stringResource(choice.label),
                                 modifier = Modifier.size(20.dp)
                             )
                         }
@@ -216,68 +199,8 @@ fun ChatTopic(
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(
-                onClick = {
-                    if (item.notificationMode != "mute") {
-                        scope.launch {
-                            viewModel.setTopicNotificationMode(item.uuid, "mute")
-                        }
-                    }
-                },
-                modifier = Modifier
-                    .background(
-                        if (item.notificationMode == "mute") LocalWorkspaceColorsPalette.current.cardBackgroundBase else LocalWorkspaceColorsPalette.current.background,
-                        RoundedCornerShape(8.dp)
-                    )
-                    .padding(horizontal = 24.dp)
-            ) {
-                Image(
-                    painter = painterResource(id = R.drawable.ic_notifications_off),
-                    contentDescription = null,
-                    modifier = Modifier.size(24.dp)
-                )
-            }
-            IconButton(
-                onClick = {
-                    if (item.notificationMode != "default") {
-                        scope.launch {
-                            viewModel.setTopicNotificationMode(item.uuid, "default")
-                        }
-                    }
-                },
-                modifier = Modifier
-                    .background(
-                        if (item.notificationMode == "default") LocalWorkspaceColorsPalette.current.cardBackgroundBase else LocalWorkspaceColorsPalette.current.background,
-                        RoundedCornerShape(8.dp)
-                    )
-                    .padding(horizontal = 24.dp)
-            ) {
-                Image(
-                    painter = painterResource(id = R.drawable.ic_notifications),
-                    contentDescription = null,
-                    modifier = Modifier.size(24.dp)
-                )
-            }
-            IconButton(
-                onClick = {
-                    if (item.notificationMode != "follow") {
-                        scope.launch {
-                            viewModel.setTopicNotificationMode(item.uuid, "follow")
-                        }
-                    }
-                },
-                modifier = Modifier
-                    .background(
-                        if (item.notificationMode == "follow") LocalWorkspaceColorsPalette.current.cardBackgroundBase else LocalWorkspaceColorsPalette.current.background,
-                        RoundedCornerShape(8.dp)
-                    )
-                    .padding(horizontal = 24.dp)
-            ) {
-                Image(
-                    painter = painterResource(id = R.drawable.ic_volume),
-                    contentDescription = null,
-                    modifier = Modifier.size(24.dp)
-                )
+            NotificationOptions(options, item.notificationMode) { mode ->
+                scope.launch { viewModel.setTopicNotificationMode(item.uuid, mode) }
             }
         }
         if (item.unreadCount > 0) {

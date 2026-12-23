@@ -31,6 +31,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.After
 import org.junit.Rule
 import org.junit.Test
+import com.exordos.workspace.R
 import com.exordos.workspace.UserViewModel
 import com.exordos.workspace.UserViewModelFactory
 import com.exordos.workspace.WorkspaceApplication
@@ -58,6 +59,8 @@ class PushDisplayLimitsTest {
                 }
             }
         }
-        compose.onNodeWithText("Сначала непрочитанные").performScrollTo().assertIsDisplayed()
+        for (label in listOf(R.string.chat_sort_recent, R.string.chat_sort_unread, R.string.chat_sort_name)) {
+            compose.onNodeWithText(app.getString(label)).performScrollTo().assertIsDisplayed()
+        }
     }
 }

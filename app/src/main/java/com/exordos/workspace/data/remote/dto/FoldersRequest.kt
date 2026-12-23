@@ -41,4 +41,8 @@ data class FolderItem(
     @SerialName("stream_uuid") val streamUuid: String,
     @SerialName("chat_type") val chatType: String,
     @SerialName("unread_count") val unreadCount: Int,
+    @SerialName("pinned_at") val pinnedAt: String? = null,
+    @SerialName("order_index") val orderIndex: Int? = null,
+    @SerialName("active_unread_count") val activeUnreadCount: Int? = null,
+    @SerialName("passive_unread_count") val passiveUnreadCount: Int? = null,
 )
