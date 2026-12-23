@@ -2,21 +2,41 @@ package com.exordos.workspace.data
 
 import com.exordos.workspace.data.uio.MessageUIO
 
+/** A read acknowledgement is independent of the edit timestamp. */
+internal fun MessageUIO.reconcileWith(incoming: MessageUIO): MessageUIO {
+    val newer = if (WorkspaceDateTime.parse(updatedAt) > WorkspaceDateTime.parse(incoming.updatedAt)) this else incoming
+    return if (!newer.read && (read || incoming.read)) newer.copy(read = true) else newer
+}
+
 /** Apply an authoritative history response without losing changes made while it was loading. */
 internal fun mergeMessageHistorySnapshot(
     beforeRequest: List<MessageUIO>,
     current: List<MessageUIO>,
     snapshot: List<MessageUIO>,
     pendingUuids: Set<String>,
+    deletedUuids: Set<String> = emptySet(),
 ): List<MessageUIO> {
     val beforeById = beforeRequest.associateBy { it.uuid }
-    val currentIds = current.mapTo(mutableSetOf()) { it.uuid }
-    val removedDuringRequest = beforeById.keys - currentIds
-    val merged = snapshot.filterNot { it.uuid in removedDuringRequest }
-        .associateByTo(linkedMapOf()) { it.uuid }
-    current.forEach { message ->
-        if (message.uuid in pendingUuids || message != beforeById[message.uuid]) {
-            merged[message.uuid] = message
+    val currentById = current.associateBy { it.uuid }
+    val merged = linkedMapOf<String, MessageUIO>()
+    for (message in snapshot) {
+        val id = message.uuid
+        val existing = currentById[id]
+        if (id in deletedUuids || (existing == null && id in beforeById)) continue
+        merged[id] = (merged[id] ?: existing)?.reconcileWith(message) ?: message
+    }
+    for (message in current) {
+        val id = message.uuid
+        if (id in deletedUuids) continue
+        val before = beforeById[id]
+        when {
+            id in pendingUuids -> merged[id] = message
+            message != before -> {
+                // A read-only acknowledgement can coincide with a newer server edit.
+                val readOnly = before != null && message == before.copy(read = message.read)
+                val fromPage = merged[id]
+                merged[id] = if (readOnly && fromPage != null) message.reconcileWith(fromPage) else message
+            }
         }
     }
     return merged.values.toList()

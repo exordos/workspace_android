@@ -23,6 +23,10 @@ This map describes covered contracts; it does not establish full line coverage.
 
 | Contract / risk | Checks |
 | --- | --- |
+| History freshness, UTC order, page boundaries, deduplication, cancellation and pending sends | `ConversationHistoryTest`, `MessageHistorySnapshotTest` |
+| Cache-first display, resume after a failed read, missing live events, late edits and deletes, first unread beyond 100 rows | `ChatHistoryLoadingUiTest`, `ChatTimestampRegressionTest` |
+| Manual scrolling, rendering after return to the newest attachment and following the next encrypted message | `EncryptedConversationUiTest.fullConversationRetainsComposerAttachmentsReplyEditSelectionAndReactions` |
+| Overlapping background and share dialog catalogs, including the native file chooser | `IncomingShareUiTest` |
 | Startup entity JSON to DTO to UIO, nested payload/item isolation, typed HTTP and pinned requests, shared realtime mapping | `WorkspaceUioMappingTest`, `StartupUioInstrumentedTest`, `AuthenticationRefreshInstrumentedTest` |
 | Duplicate project UUIDs after password/OTP login, first-record metadata, retry, project scope and return to login | `ProjectsDuplicateIdentityTest` |
 | Crashlytics initialized with debug collection disabled | `CrashlyticsConfigurationTest`, `CrashlyticsReleaseInstrumentation`; separate synthetic crash/restart acceptance in Firebase |
@@ -84,6 +88,62 @@ a coverage percentage. Push delivery, permission denial, and the real Jitsi medi
 path require separate end-to-end verification; launch/link tests alone do not
 cover those flows.
 
+## Conversation history acceptance
+
+After generating the Room snapshot, run `./gradlew spotlessCheck` in the same
+checkout. Repeat after a second build. The generated version 2 JSON has no
+trailing newline and must not break formatting checks on source files.
+
+1. Use the same input data for the baseline and the candidate. Verify that a
+   cached row is visible while the newest page is blocked. Send a delete and
+   an edit before releasing that response. Neither an obsolete row nor a
+   duplicate should reappear.
+2. Open an Inbox target on a 120-message topic with the ninth message unread.
+   Confirm that the second page is requested, the ninth row appears, and
+   the hidden last message receives no read acknowledgement. Repeat after
+   pausing the activity and failing one read request.
+3. In a protected chat, scroll back past an attachment, receive a message,
+   then return to the bottom. Check that the viewport settles and the next
+   incoming message appears. Repeat after other protected chat tests.
+4. Replace credentials on the same connection and sync an empty account.
+   After an offline restart only the second account's rows may appear.
+   In an empty ordinary topic, fail the first page, keep retry available,
+   and queue a message. For a matching draft, fail its conditional deletion,
+   restart and verify that cleanup resumes without another send. Repeat with
+   a newer draft revision and check that it survives. Reject a local queue
+   write and check that the composer keeps its text without sending a POST.
+   Exhaust transient delivery attempts and retry manually. A queued row must
+   not offer a server edit or become the marker for fetching older messages.
+   While a direct send is pending, type new text and confirm it survives.
+   Delay the response to an attachment message. Tap Send twice and add a
+   second file. Check for one upload, one message and the new file still in
+   the composer. Revoke a stream membership while offline, then add a
+   different stream during reconnect. Verify that only the revoked stream,
+   its folder entry, topics and cached history disappear.
+   Repeat with a removal followed by a rejoin of the same stream before
+   the older list arrives. The stream and its new history must survive even
+   when every field matches the original row.
+   Revoke membership between the stream and topic responses and again after
+   a push commits history but before it publishes a preview. Neither response
+   may restore the removed rows. Repeat the push with a replacement account.
+   Tap Send twice before the plain text enqueue completes. Expect one entry.
+   Rotate the token during the final delivery attempt and check manual retry.
+   Retry a delivered draft deletion while the stream endpoint is unavailable.
+   Fail the second unread page, retry and verify the first unread row is visible.
+   Renew the session during catalog loading. A successful push must notify
+   the open conversation and leave a previously deleted preview empty.
+   Include recent topics whose timestamps use different offsets.
+5. Test updating without uninstalling on an isolated installation. Record the
+   application UID, first install time, authenticated account, cached message
+   and ability to read a synthetic chat key. Use the same signing identity
+   throughout. Confirm that the encrypted outbox has no pending sends or
+   cleanup entries before installing the previous engine with a higher version
+   code. A clean-queue fallback does not verify rollback with queued work.
+   Local signing does not exercise Play delivery.
+6. For notification acceptance record the receipt, system notification card,
+   tap destination and resulting unread counters separately. Distinguish a
+   local payload from an event delivered through Firebase on a live account.
+
 ## Google Play: criteria and evidence
 
 Source: [Play Console technical quality requirements](https://support.google.com/googleplay/android-developer/answer/17492799),
@@ -92,8 +152,9 @@ dependencies require 64-bit and 16 KB checks on the final artifact.
 
 - Current thresholds: overall user-perceived crash rate 1.09%, ANR rate 0.47%;
   per phone model, 8% for each. Excessive partial wake locks: 5%.
-- From February 2027: 28-day P90 Anon RSS + Swap, separated by RAM tier and app
-  state. For 4/6/8/12/16 GB tiers, foreground limits are
+- From February 15, 2027, use the daily P90 for Anon RSS + Swap over a
+  rolling seven-day period, by RAM tier and app state. See the updated
+  [memory and DEX requirements](https://support.google.com/googleplay/android-developer/answer/18852573). For 4/6/8/12/16 GB tiers, foreground limits are
   2/2.25/2.25/3.25/4.25 GB; user-perceived services and background limits are
   1/1.25/1.5/1.75/2 GB. Bitmap limits: 200 MB for services/background,
   400 MB for cached apps.
@@ -142,3 +203,28 @@ fixture must have Google Play services: the driver enables delegation through
 the old Firebase SDK, then verifies that replacement cleared it as well as
 preserving the account fingerprints. Manifest defaults alone do not reset a
 delegate initialized by an older SDK.
+
+## Offline acceptance
+
+Use an isolated Android device or emulator and a fresh session. Record which
+build was installed before and after the upgrade. Preserve the app data.
+
+1. Complete one online catalog sync. Open a populated topic and verify a known
+   message. Stop the process and disconnect the test device. Confirm that there
+   is no default network before starting the app again.
+2. Open the saved folder, stream and topic. Verify that cached messages stay
+   visible through a failed sync. Send plain text to an authorized private
+   fixture. Restart offline and verify its queued state.
+3. Publish one uniquely identifiable message from the fixture while offline.
+   Reconnect without tapping Retry. Check for one incoming row and one server
+   placement of the outgoing text. Repeat with a lost POST response and verify
+   the same canonical UUID. Check permanent rejection and user replacement.
+4. Send a topic update with the client in the background. Distinguish FCM
+   receipt, the Android notification and persistence in Room. Disconnect
+   before inspecting the cached row. Verify duplicate notification suppression
+   and that a background refresh never sends a read action.
+5. Check interruption during startup, repeated starts, foreground resume,
+   message edits and deletions, protected chats and an upload failure.
+   Run the instrumented StartupUioInstrumentedTest, EncryptedTopicPushTest,
+   ChatHistoryLoadingUiTest and ChatTimestampRegressionTest and the local
+   ConversationHistoryTest. Record untested scenarios separately.

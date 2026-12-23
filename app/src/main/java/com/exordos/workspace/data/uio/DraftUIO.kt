@@ -38,6 +38,9 @@ interface DraftDao {
     suspend fun upsert(draft: DraftUIO)
     @Delete
     suspend fun delete(draft: DraftUIO)
+    @Query("DELETE FROM DraftUIO WHERE uuid = :uuid AND revision = :revision")
+    suspend fun deleteRevision(uuid: String, revision: Int)
+
     @Query("DELETE FROM DraftUIO")
     suspend fun deleteAll()
 }

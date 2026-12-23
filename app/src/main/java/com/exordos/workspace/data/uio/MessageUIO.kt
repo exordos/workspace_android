@@ -233,6 +233,9 @@ interface MessageDao {
     @Query("SELECT * FROM MessageUIO WHERE streamUuid = :streamUuid AND topicUuid = :topicUuid")
     suspend fun loadConversation(streamUuid: String, topicUuid: String): List<MessageUIO>
 
+    @Query("SELECT streamUuid || '.' || topicUuid FROM MessageUIO GROUP BY streamUuid, topicUuid ORDER BY MAX(julianday(createdAt)) DESC LIMIT 3")
+    suspend fun recentConversationKeys(): List<String>
+
     @Query("SELECT DISTINCT streamUuid || '.' || topicUuid FROM MessageUIO")
     suspend fun cachedConversationKeys(): List<String>
 
@@ -253,7 +256,13 @@ interface MessageDao {
 
     @Query("SELECT COUNT(*) FROM MessageUIO")
     fun countObjects(): Int
-    @Query("SELECT * FROM MessageUIO WHERE streamUuid LIKE :streamUuid AND topicUuid LIKE :topicUuid")
+    @Query("UPDATE MessageUIO SET read = 1 WHERE uuid = :uuid AND streamUuid = :streamUuid AND topicUuid = :topicUuid")
+    suspend fun acknowledgeRead(uuid: String, streamUuid: String, topicUuid: String)
+
+    @Query("SELECT * FROM MessageUIO WHERE streamUuid = :streamUuid AND payload_kind <> 'markdown'")
+    fun observeEncryptedMessages(streamUuid: String): Flow<List<MessageUIO>>
+
+    @Query("SELECT * FROM MessageUIO WHERE streamUuid = :streamUuid AND topicUuid = :topicUuid")
     fun observeMessages(streamUuid: String, topicUuid: String): Flow<List<MessageUIO>>
     @Query("SELECT * FROM MessageUIO WHERE uuid LIKE :uuid LIMIT 1")
     fun getMessage(uuid: String): MessageUIO?

@@ -128,7 +128,7 @@ class ServerRepository internal constructor(
 
     /** Serialize successful identity publication with connection removal and credential replacement. */
     internal suspend fun <T> withCurrentSession(server: ServerConfig, authentication: ProtectedRequestAuthentication,
-                                                block: () -> T): T? = sessionMutationMutex.withLock {
+                                                block: suspend () -> T): T? = sessionMutationMutex.withLock {
         if (getServer(server.id) == server && authentication.matchesAccessToken(tokensFor(server.id)?.accessToken)) block() else null
     }
 
@@ -251,6 +251,9 @@ class ServerRepository internal constructor(
     }
 
     private fun saveTokensLocked(serverId: String, tokens: TokenPair) {
+        if (tokenStore.get(serverId)?.let { it != tokens } == true) {
+            eventsRepositoryStore.get(serverId)?.credentialsReplaced()
+        }
         tokenStore.save(serverId, tokens)
         tokensVersion.value = tokensVersion.value + 1
         onPushRegistrationNeeded?.invoke()

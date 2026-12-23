@@ -61,6 +61,15 @@ class EncryptedTopicPushTest {
         assertTrue(predicate())
     }
 
+    @Test fun onlyANewAuthenticatedPushSchedulesConversationRefresh() {
+        val updates = mutableListOf<PushRoute>()
+        val encoded = payloads.getValue("first").toString()
+        assertFalse(notifications.receive("{}") { updates.add(it) })
+        assertTrue(notifications.receive(encoded) { updates.add(it) })
+        notifications.receive(encoded) { updates.add(it) }
+        assertEquals(listOf(route), updates)
+    }
+
     @Test fun oneCardTracksTheFirstUnreadAndZeroClosesIt() {
         assertTrue(receive("first"))
         await { card()?.notification?.number == 2 }

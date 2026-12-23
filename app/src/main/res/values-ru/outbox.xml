@@ -1,0 +1,4 @@
+<resources>
+    <string name="outbox_pending">В очереди</string>
+    <string name="outbox_retry">Не отправлено · Повторить</string>
+</resources>

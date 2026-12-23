@@ -25,6 +25,7 @@ import androidx.test.espresso.assertion.ViewAssertions.matches
 import androidx.test.espresso.matcher.ViewMatchers.isCompletelyDisplayed
 import androidx.test.espresso.matcher.ViewMatchers.withText
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -102,8 +103,9 @@ class InboxInstrumentedTest {
             LoopbackWorkspaceServer.Response(response)
         }
         account = WorkspaceTestAccount.create(server.url)
-        account.repo.setInitialStreams(streams.map { it.toUio() })
         account.repo.loadUserInfo()
+        account.repo.setInitialStreams(streams.map { it.toUio() })
+        assertEquals(streams.size, account.repo.streams.first().size)
         account.repo.setInitialUsers(listOf(viewer,
             UserResponseData(username = "Preview author", uuid = authorId, status = "active", avatar = "")).map { it.toUio() })
         if (cached.isNotEmpty()) account.repo.addMessages(cached.map { it.toUio() })

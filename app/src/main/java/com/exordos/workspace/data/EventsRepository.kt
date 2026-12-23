@@ -1,6 +1,8 @@
 package com.exordos.workspace.data
 
 import android.content.Context
+import com.exordos.workspace.WorkspaceApplication
+import android.os.SystemClock
 import com.exordos.workspace.data.uio.toUio
 import com.exordos.workspace.data.remote.dto.UserResponseData
 import com.exordos.workspace.data.remote.dto.Stream
@@ -42,6 +44,11 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -67,6 +74,7 @@ import com.exordos.workspace.data.remote.ApiError
 import com.exordos.workspace.data.remote.WorkspaceAPIClient
 import com.exordos.workspace.data.remote.dto.DeletedMessageReaction
 import com.exordos.workspace.data.uio.DraftUIO
+import com.exordos.workspace.data.remote.dto.DeleteDraftRequest
 import com.exordos.workspace.data.remote.dto.DraftsRequest
 import com.exordos.workspace.data.remote.dto.EpochRequest
 import com.exordos.workspace.data.remote.dto.EventsProbeRequest
@@ -87,6 +95,9 @@ import com.exordos.workspace.data.remote.dto.StreamBindingsRequest
 import com.exordos.workspace.data.uio.StreamUIO
 import com.exordos.workspace.data.uio.StreamBindingUIO
 import com.exordos.workspace.data.remote.dto.StreamsRequest
+import com.exordos.workspace.data.push.PushRoute
+import com.exordos.workspace.data.remote.dto.SendMessageRequest
+import com.exordos.workspace.data.remote.dto.TopicsByIdsRequest
 import com.exordos.workspace.data.remote.dto.TopicsRequest
 import com.exordos.workspace.data.uio.TopicUIO
 import com.exordos.workspace.data.uio.UserUIO
@@ -200,6 +211,11 @@ class EventsRepository(
     private val realtimeStateLock = Any()
     private val historyMutex = Mutex()
 
+    private val historyRequests = HistoryRequests(scope)
+    private val windows = MutableStateFlow<Map<String, HistoryWindow>>(emptyMap())
+    // A delete event may arrive before the first copy of that UUID ever reaches Room.
+    // The set belongs to this connection, and is accessed only under historyMutex.
+    private val deletedMessages = mutableSetOf<String>()
     private val pageLimit = 100
     @Volatile
     private var activeSession: DefaultClientWebSocketSession? = null
@@ -208,6 +224,8 @@ class EventsRepository(
     private data class OpenConversation(val owner: Any, val streamUuid: String, val topicUuid: String) {
         val key: String get() = "$streamUuid.$topicUuid"
     }
+    private val _historyRefreshed = MutableSharedFlow<String>(extraBufferCapacity = 1)
+    internal val historyRefreshed = _historyRefreshed.asSharedFlow()
     private val openConversation = MutableStateFlow<OpenConversation?>(null)
     private var historyGeneration = 0L
     private val streamRemovalRevisions = mutableMapOf<String, Long>()
@@ -232,6 +250,9 @@ class EventsRepository(
     }
     private val staleConversations = mutableSetOf<String>()
     private val requestedConversations = mutableSetOf<String>()
+    private val sending = Mutex()
+    private val queued = MutableStateFlow<List<QueuedText>>(emptyList())
+    internal val outbox = queued.asStateFlow()
     private val pendingMessageUuids = MutableStateFlow<Set<String>>(emptySet())
     private val heartbeatJob: Job = scope.every30Seconds {
         val webSocketClient = client ?: return@every30Seconds
@@ -258,14 +279,68 @@ class EventsRepository(
 
     fun invalidateVerifiedOwnerAuthentication() = synchronized(realtimeStateLock) {
         ownerVerificationRevision++
+        historyGeneration++
+        windows.value = emptyMap()
         _verifiedOwnerAuthentication.value = null
+        queued.value = emptyList()
+    }
+
+    @Synchronized
+    internal fun credentialsReplaced() {
+        bootstrap?.cancel()
+        bootstrap = null
+        socket?.cancel()
+        socket = null
+        invalidateVerifiedOwnerAuthentication()
+        _currentUser.value = null
+        _currentlySelectedFolder.value = null
+        _streamsQueryState.value = QueryState.Loading
+        _additionalQueryState.value = QueryState.Loading
+    }
+
+    /** Room files predate owner-scoped catalogs. Never assign old rows to a newly verified owner. */
+    private suspend fun resetForeignCache() = historyMutex.withLock {
+        synchronized(realtimeStateLock) {
+            historyGeneration++
+            windows.value = emptyMap()
+            staleConversations.clear()
+            requestedConversations.clear()
+            openConversation.value = null
+            pendingMessageUuids.value = emptySet()
+            queued.value = emptyList()
+            _currentlySelectedFolder.value = null
+            latestEpoch = 0
+            epochGeneration = ""
+            messageResyncRequired = false
+        }
+        deletedMessages.clear()
+        db.withWriteTransaction {
+            messageReactionDao.deleteAll()
+            messageDao.deleteAll()
+            lastMessageDao.deleteAll()
+            draftDao.deleteAll()
+            folderItemDao.deleteAll()
+            folderDao.deleteAll()
+            streamBindingDao.deleteAll()
+            topicDao.deleteAll()
+            streamDao.deleteAll()
+            userDao.deleteAll()
+        }
     }
 
     fun updateCurrentUser(newValue: UserUIO) {
-        _currentUser.update { newValue }
+        synchronized(realtimeStateLock) {
+            if (_currentUser.value?.uuid?.let { it != newValue.uuid } == true) {
+                historyGeneration++
+                windows.value = emptyMap()
+            }
+            _currentUser.value = newValue
+        }
     }
 
-    private var didLoadData: Boolean = false
+    private var bootstrap: Job? = null
+    private var socket: Job? = null
+    private var retryOnCompletion = false
 
     private val _streamsQueryState = MutableStateFlow<QueryState>(QueryState.Idle)
     val streamsQueryState: StateFlow<QueryState> = _streamsQueryState
@@ -319,50 +394,226 @@ class EventsRepository(
     internal fun isConversationStale(streamUuid: String, topicUuid: String): Boolean =
         synchronized(realtimeStateLock) { "$streamUuid.$topicUuid" in staleConversations }
 
+    internal fun historyWindow(streamUuid: String, topicUuid: String): HistoryWindow =
+        windows.value["$streamUuid.$topicUuid"] ?: HistoryWindow()
+
+    private fun inProject(message: MessageUIO): Boolean =
+        message.projectId == null || message.projectId == originalServer.projectUuid
+
+    internal fun conversationHistory(streamUuid: String, topicUuid: String): Flow<List<MessageUIO>> {
+        val key = "$streamUuid.$topicUuid"
+        val bounds = windows.map { it[key]?.lowerBound }.distinctUntilChanged()
+        return combine(messageDao.observeMessages(streamUuid, topicUuid), bounds, pendingMessageUuids, queued) { rows, _, pending, outgoing ->
+            // The Room invalidation can race the publication of a completed page.
+            val boundary = historyMutex.withLock { windows.value[key]?.lowerBound }
+            val local = outgoing.filter { it.stream == streamUuid && it.topic == topicUuid }.map { it.asMessage() }
+            orderedHistory(rows.filter(::inProject) + local, boundary, pending + local.map { it.uuid })
+        }.distinctUntilChanged().flowOn(Dispatchers.Default)
+    }
+
     internal suspend fun loadConversationPage(
         streamUuid: String,
         topicUuid: String,
         pageMarker: String? = null,
         recovering: Boolean = false,
-    ): ApiResult<List<MessageUIO>, ApiError> {
+    ): HistoryResult {
         val key = "$streamUuid.$topicUuid"
-        val captured = client.requireUserViewModel().getServer(serverId)
-            ?.takeIf(::matchesServerConfiguration) ?: return ApiResult.Error(ApiError("Account changed", "ACCOUNT_CHANGED"))
-        val (generation, streamRevision, replaceHistory) = synchronized(realtimeStateLock) {
+        if (!scope.isActive) return obsoleteHistory()
+        val request = synchronized(realtimeStateLock) {
             requestedConversations += key
             if (messageResyncRequired) staleConversations += key
-            Triple(historyGeneration, streamRemovalRevision(streamUuid),
-                pageMarker == null && (recovering || key in staleConversations && !messageResyncRequired))
+            val replace = pageMarker == null && (recovering || key in staleConversations && !messageResyncRequired)
+            HistoryRequests.Key(key, pageMarker, historyGeneration, replace)
         }
+        return historyRequests.load(request) {
+            fetchHistoryPage(streamUuid, topicUuid, request)
+        }
+    }
+
+    private fun obsoleteHistory() = ApiResult.Error(ApiError("History response is obsolete", "HISTORY_RESPONSE_OBSOLETE"))
+
+    private suspend fun fetchHistoryPage(
+        streamUuid: String,
+        topicUuid: String,
+        request: HistoryRequests.Key,
+    ): HistoryResult {
+        val user = client.requireUserViewModel()
+        val captured = user.getServer(serverId)?.copy()
+            ?.takeIf { matchesServerConfiguration(it) && !it.needsToRelogin }
+            ?: return obsoleteHistory()
+        val owner = _currentUser.value?.uuid
+        fun current() = synchronized(realtimeStateLock) {
+            historyGeneration == request.generation && _currentUser.value?.uuid == owner && scope.isActive
+        }
+        val startingWindow = historyWindow(streamUuid, topicUuid)
+        if (!current()) return obsoleteHistory()
+        if (request.marker != null && startingWindow.endReached) return ApiResult.Success(emptyList())
         val before = messageDao.loadConversation(streamUuid, topicUuid)
-        val response = client.performRequest(MessagesRequest(streamUuid, topicUuid, pageLimit, pageMarker), serverId, captured)
+        val boundOwner = tokenStore.catalogUser(captured)
+        val response = client.performRequest(MessagesRequest(streamUuid, topicUuid, pageLimit, request.marker), serverId, captured)
+        if (boundOwner != null && tokenStore.catalogUser(captured) != boundOwner) return obsoleteHistory()
+        if (user.getServer(serverId) != captured || !current()) return obsoleteHistory()
         if (response is ApiResult.Error) return response
-        val snapshot = (response as ApiResult.Success).value.filter {
-            it.streamUuid == streamUuid && it.topicUuid == topicUuid
+        val received = (response as ApiResult.Success).value
+        val snapshot = received.filter {
+            it.streamUuid == streamUuid && it.topicUuid == topicUuid && inProject(it)
         }
         return historyMutex.withLock {
-            val obsolete = synchronized(realtimeStateLock) {
-                historyGeneration != generation || streamRemovalRevision(streamUuid) != streamRevision
-            }
-            if (obsolete || client.requireUserViewModel().getServer(serverId) != captured) {
-                return@withLock ApiResult.Error(ApiError("History response is obsolete", "HISTORY_RESPONSE_OBSOLETE"))
-            }
-            db.withWriteTransaction {
-                val current = messageDao.loadConversation(streamUuid, topicUuid)
-                val merged = mergeMessageHistorySnapshot(before, current, snapshot, pendingMessageUuids.value)
-                if (replaceHistory) messageDao.deleteConversation(streamUuid, topicUuid)
+            currentCoroutineContext().ensureActive()
+            val window = historyWindow(streamUuid, topicUuid)
+            if (!current() || request.marker != null && window != startingWindow) return@withLock obsoleteHistory()
+            val next = (if (request.recovery) HistoryWindow() else window)
+                .afterPage(snapshot, pageLimit, request.marker, SystemClock.elapsedRealtime())
+            val result = db.withWriteTransaction {
+                val rows = messageDao.loadConversation(streamUuid, topicUuid)
+                val merged = mergeMessageHistorySnapshot(before, rows, snapshot, pendingMessageUuids.value, deletedMessages)
+                if (request.recovery) {
+                    messageDao.deleteConversation(streamUuid, topicUuid)
+                } else if (request.marker == null && snapshot.size == received.size) {
+                    // Only the range covered by this page is authoritative. A live
+                    // change or optimistic row is already retained in merged.
+                    missingFromHead(rows, merged, snapshot, pageLimit).forEach { messageDao.deleteByUuid(it) }
+                }
                 messageDao.upsert(merged)
+                val ids = snapshot.mapTo(mutableSetOf()) { it.uuid }
+                merged.filter { it.uuid in ids }
             }
-            if (replaceHistory) synchronized(realtimeStateLock) { staleConversations -= key }
-            ApiResult.Success(snapshot)
+            synchronized(realtimeStateLock) {
+                if (!current()) return@withLock obsoleteHistory()
+                windows.update { it + (request.topic to next) }
+                if (request.recovery) staleConversations -= request.topic
+            }
+            ApiResult.Success(result)
         }
+    }
+
+    private fun publishOutbox(author: String) {
+        queued.value = tokenStore.outbox(config, author).filterNot { it.delivered }
+    }
+
+    /** Persist an explicit plain-text send before clearing the composer. */
+    internal suspend fun queueText(message: MessageUIO): Boolean {
+        val project = config.projectUuid ?: return false
+        if (message.userUuid != currentUser.value?.uuid || message.payload.kind != "markdown" ||
+            streamDao.findByUuid(message.streamUuid)?.encryption != false) return false
+        val draft = drafts.first().firstOrNull {
+            it.streamUuid == message.streamUuid && it.topicUuid == message.topicUuid && it.payload == message.payload
+        }
+        val entry = QueuedText(config.baseUrl, project, message.userUuid, message.streamUuid, message.topicUuid,
+            message.uuid, message.createdAt, message.payload.content,
+            draftUuid = draft?.uuid, draftRevision = draft?.revision)
+        if (!tokenStore.updateOutbox(config, entry, remove = false)) return false
+        publishOutbox(message.userUuid)
+        scheduleOutbox()
+        return true
+    }
+
+    private fun scheduleOutbox() {
+        val app = context.applicationContext as? WorkspaceApplication ?: return
+        if (app.eventsRepositoryStore.get(serverId) === this) ConversationSyncWorker.enqueueOutbox(app, serverId)
+    }
+
+    internal fun retryText(id: String) {
+        scope.launch {
+            val entry = queued.value.firstOrNull { it.id == id && it.failed } ?: return@launch
+            if (tokenStore.updateOutbox(config, entry.copy(failed = false), remove = false)) {
+                publishOutbox(entry.author)
+                scheduleOutbox()
+                flushOutbox()
+            }
+        }
+    }
+
+    private suspend fun fetchOwner(server: ServerConfig, authentication: ProtectedRequestAuthentication) =
+        client.performRequest(authentication.pin(OwnUserRequest()), serverId, server)
+
+    private suspend fun fetchSendStreams(server: ServerConfig, authentication: ProtectedRequestAuthentication) =
+        client.performRequest(authentication.pin(StreamsRequest()), serverId, server)
+
+    private suspend fun deliverText(server: ServerConfig, auth: ProtectedRequestAuthentication, entry: QueuedText) =
+        client.performRequest(auth.pin(SendMessageRequest(entry.stream, entry.topic, entry.content, entry.id)), serverId, server)
+
+    /** A failed DELETE must never turn into another POST or remove a later edit. */
+    private suspend fun finishDelivery(server: ServerConfig, auth: ProtectedRequestAuthentication, entry: QueuedText): Boolean {
+        val uuid = entry.draftUuid
+        val revision = entry.draftRevision
+        if (uuid != null && revision != null) {
+            if (!entry.delivered) {
+                if (!tokenStore.updateOutbox(server, entry.copy(delivered = true, content = ""), remove = false)) return false
+                publishOutbox(entry.author)
+            }
+            val local = drafts.first().firstOrNull { it.uuid == uuid }
+            if (local == null || local.revision == revision) {
+                val response = client.performRequest(auth.pin(DeleteDraftRequest(uuid, revision)), serverId, server)
+                if (response is ApiResult.Error && response.error.httpStatusCode !in setOf(404, 409, 412)) return false
+                if (tokenStore.catalogUser(server) != entry.author) return false
+                draftDao.deleteRevision(uuid, revision)
+            }
+        }
+        return tokenStore.updateOutbox(server, entry, remove = true)
+    }
+
+    internal suspend fun flushOutbox(finalAttempt: Boolean = false): Boolean = sending.withLock {
+        val user = client.requireUserViewModel()
+        val server = user.getServer(serverId)?.takeIf { matchesServerConfiguration(it) && !it.needsToRelogin }
+            ?: return@withLock true
+        val author = tokenStore.catalogUser(server) ?: return@withLock true
+        val entries = tokenStore.outbox(server, author).filterNot { it.failed }
+        if (entries.isEmpty()) return@withLock true
+        fun retryLater(): Boolean {
+            if (finalAttempt) {
+                val pending = tokenStore.outbox(server, author)
+                pending.filter { !it.delivered && !it.failed && it in entries }.forEach {
+                    tokenStore.updateOutbox(server, it.copy(failed = true), remove = false)
+                }
+                publishOutbox(author)
+            }
+            return false
+        }
+        // Never replay plaintext after a credential, owner or stream protection change.
+        val access = tokenStore.get(serverId)?.accessToken ?: return@withLock true
+        val auth = ProtectedRequestAuthentication(access)
+        val me = fetchOwner(server, auth)
+        if (me is ApiResult.Error) {
+            if (me.error.httpStatusCode == 401) client.refreshSession(serverId, access)
+            return@withLock retryLater()
+        }
+        if ((me as ApiResult.Success).value.uuid != author || tokenStore.catalogUser(server) != author) return@withLock true
+        val streams = if (entries.all { it.delivered }) null else fetchSendStreams(server, auth)
+        var complete = true
+        for (entry in entries) {
+            if (!scope.isActive || server != user.getServer(serverId) || tokenStore.catalogUser(server) != author) return@withLock false
+            if (!auth.matchesAccessToken(tokenStore.get(serverId)?.accessToken)) return@withLock retryLater()
+            if (entry.delivered) {
+                if (!finishDelivery(server, auth, entry)) complete = false
+                continue
+            }
+            if (streams !is ApiResult.Success) continue
+            val allowed = streams.value.any { it.uuid == entry.stream && !it.encryption && !it.isArchived }
+            val result = if (allowed) deliverText(server, auth, entry) else null
+            if (!scope.isActive || tokenStore.catalogUser(server) != author) return@withLock false
+            when {
+                result is ApiResult.Success -> {
+                    reconcileSentMessage(entry.id, entry.asMessage().copy(
+                        uuid = result.value.uuid, topicUuid = result.value.topicUuid,
+                    ))
+                    if (!finishDelivery(server, auth, entry)) complete = false
+                }
+                result == null || result is ApiResult.Error && result.error.httpStatusCode in setOf(400, 403, 404, 409, 413, 422) -> {
+                    if (!tokenStore.updateOutbox(server, entry.copy(failed = true), remove = false)) return@withLock false
+                }
+                else -> return@withLock retryLater()
+            }
+            publishOutbox(author)
+        }
+        if (streams is ApiResult.Error) retryLater() else complete
     }
 
     fun addPendingMessage(message: MessageUIO) {
         pendingMessageUuids.update { it + message.uuid }
         scope.launch {
             historyMutex.withLock {
-                if (message.uuid !in pendingMessageUuids.value) return@withLock
+                if (message.uuid !in pendingMessageUuids.value || message.uuid in deletedMessages) return@withLock
                 db.withWriteTransaction {
                     lastMessageDao.upsert(message.toLastMessageUIO())
                     messageDao.upsert(message)
@@ -371,32 +622,44 @@ class EventsRepository(
         }
     }
 
-    suspend fun addMessageToStreamTopic(message: MessageUIO) {
-        messageDao.upsert(message)
+    suspend fun addMessageToStreamTopic(message: MessageUIO) = addMessages(listOf(message))
+
+    private suspend fun storeMessageEvent(message: MessageUIO): MessageUIO? = historyMutex.withLock {
+        if (message.uuid in deletedMessages || !inProject(message) || !scope.isActive) return@withLock null
+        db.withWriteTransaction {
+            val current = messageDao.findByUuid(message.uuid)
+            val merged = current?.reconcileWith(message) ?: message
+            messageDao.upsert(merged)
+            lastMessageDao.upsert(merged.toLastMessageUIO())
+            merged
+        }
     }
 
     suspend fun updateMessage(updatedMessage: MessageUIO) {
-        val notification = updatedMessage.copy(payload = updatedMessage.payload.copy(), reactions = updatedMessage.reactions.toMap())
-        db.withWriteTransaction {
-            messageDao.upsert(updatedMessage)
-            lastMessageDao.upsert(updatedMessage.toLastMessageUIO())
-        }
-        _messageUpdatedEvents.emit(notification)
+        val stored = storeMessageEvent(updatedMessage) ?: return
+        _messageUpdatedEvents.emit(stored.copy(payload = stored.payload.copy(), reactions = stored.reactions.toMap()))
     }
 
-    suspend fun addMessages(messageList: List<MessageUIO>) {
-        messageDao.upsert(messageList)
+    suspend fun addMessages(messageList: List<MessageUIO>) = historyMutex.withLock {
+        if (!scope.isActive) return@withLock
+        db.withWriteTransaction {
+            val rows = messageList.filter { inProject(it) && it.uuid !in deletedMessages }
+            messageDao.upsert(rows.map { row -> messageDao.findByUuid(row.uuid)?.reconcileWith(row) ?: row })
+        }
     }
 
     suspend fun removeMessage(messageUuid: String) {
-        db.withWriteTransaction {
-            messageDao.deleteByUuid(messageUuid)
-            lastMessageDao.deleteByUuid(messageUuid)
-            messageReactionDao.deleteForMessages(listOf(messageUuid))
-            streamDao.clearMessagePreview(messageUuid)
-            topicDao.clearMessagePreview(messageUuid)
+        historyMutex.withLock {
+            deletedMessages += messageUuid
+            db.withWriteTransaction {
+                messageDao.deleteByUuid(messageUuid)
+                lastMessageDao.deleteByUuid(messageUuid)
+                messageReactionDao.deleteForMessages(listOf(messageUuid))
+                streamDao.clearMessagePreview(messageUuid)
+                topicDao.clearMessagePreview(messageUuid)
+            }
+            pendingMessageUuids.update { it - messageUuid }
         }
-        pendingMessageUuids.update { it - messageUuid }
         _messageDeletedEvents.emit(messageUuid)
     }
 
@@ -408,6 +671,7 @@ class EventsRepository(
                 messageDao.deleteByUuid(pendingUuid)
                 lastMessageDao.deleteByUuid(pendingUuid)
             }
+            if (confirmed.uuid in deletedMessages || !inProject(confirmed) || !scope.isActive) return@withWriteTransaction
             val canonical = existing ?: confirmed
             messageDao.upsert(canonical)
             lastMessageDao.upsert(canonical.toLastMessageUIO())
@@ -415,17 +679,21 @@ class EventsRepository(
         pendingMessageUuids.update { it - pendingUuid }
     }
 
-    /** Invalidate protected views before publishing the deletion from storage. */
-    suspend fun removeStream(streamUuid: String) {
-        synchronized(realtimeStateLock) {
-            streamRemovalRevisions[streamUuid] = streamRemovalRevision(streamUuid) + 1
-            staleConversations.removeAll { it.startsWith("$streamUuid.") }
-            requestedConversations.removeAll { it.startsWith("$streamUuid.") }
-            if (openConversation.value?.streamUuid == streamUuid) openConversation.value = null
-        }
+    suspend fun removeStream(streamUuid: String) = removeStreamIf(streamUuid) { true }
+
+    /** Check the snapshot and invalidate protected views in the same write as the deletion. */
+    private suspend fun removeStreamIf(streamUuid: String, shouldRemove: suspend () -> Boolean) {
         val removedMessages = historyMutex.withLock {
-            synchronized(realtimeStateLock) { historyGeneration++ }
             db.withWriteTransaction {
+                if (!shouldRemove()) return@withWriteTransaction null
+                synchronized(realtimeStateLock) {
+                    historyGeneration++
+                    streamRemovalRevisions[streamUuid] = streamRemovalRevision(streamUuid) + 1
+                    windows.update { byTopic -> byTopic.filterKeys { !it.startsWith("$streamUuid.") } }
+                    staleConversations.removeAll { it.startsWith("$streamUuid.") }
+                    requestedConversations.removeAll { it.startsWith("$streamUuid.") }
+                    if (openConversation.value?.streamUuid == streamUuid) openConversation.value = null
+                }
                 val messageIds = messageDao.loadStreamMessageIds(streamUuid)
                 messageIds.chunked(200).forEach { messageReactionDao.deleteForMessages(it) }
                 streamBindingDao.deleteByStream(streamUuid)
@@ -436,8 +704,8 @@ class EventsRepository(
                 topicDao.deleteByStream(streamUuid)
                 streamDao.deleteByUuid(streamUuid)
                 messageIds
-            }.also { ids -> pendingMessageUuids.update { it - ids.toSet() } }
-        }
+            }?.also { ids -> pendingMessageUuids.update { it - ids.toSet() } }
+        } ?: return
         _streamDeletedEvents.emit(streamUuid)
         for (uuid in removedMessages) _messageDeletedEvents.emit(uuid)
     }
@@ -963,13 +1231,7 @@ class EventsRepository(
 
     suspend fun didReceiveMessageEvent(payload: String, action: String) {
         when (action) {
-            "created" -> {
-                val message = json.decodeFromString<MessageResponse>(payload).toUio()
-                db.withWriteTransaction {
-                    lastMessageDao.upsert(message.toLastMessageUIO())
-                    messageDao.upsert(message)
-                }
-            }
+            "created" -> storeMessageEvent(json.decodeFromString<MessageResponse>(payload).toUio())
             "updated" -> updateMessage(json.decodeFromString<MessageResponse>(payload).toUio())
             "deleted" -> {
                 val uuid = json.decodeFromString<JsonObject>(payload)["uuid"]?.jsonPrimitive?.contentOrNull
@@ -1018,37 +1280,75 @@ class EventsRepository(
         onPushRefreshNeeded()
     }
 
-    fun startLoader() {
-        if (streamDao.countObjects() > 0 && topicDao.countObjects() >0 && lastMessageDao.countObjects() > 0) {
-            _additionalQueryState.value = QueryState.Loading
+    private suspend fun restoreCatalog() {
+        val server = client.requireUserViewModel().getServer(serverId)?.takeIf(::matchesServerConfiguration)
+        val owner = server?.let(tokenStore::catalogUser)
+        val cached = owner?.let { userDao.getUser(it) }
+        if (server != null && cached != null && tokenStore.catalogUser(server) == cached.uuid) {
+            // Display identity only. Protected operations still require a live /me.
+            if (currentUser.value == null) updateCurrentUser(cached)
+            publishOutbox(cached.uuid)
+            if (currentlySelectedFolder.value == null) _currentlySelectedFolder.value = folders.first().firstOrNull()
             _streamsQueryState.value = QueryState.Success
         } else {
             _streamsQueryState.value = QueryState.Loading
         }
+        _additionalQueryState.value = QueryState.Loading
     }
 
+    private fun catalogFailure(error: ApiError) {
+        val denied = error.httpStatusCode == 401 || error.httpStatusCode == 403
+        if (denied) {
+            tokenStore.discardCatalog(serverId)
+            invalidateVerifiedOwnerAuthentication()
+        }
+        if (denied || streamsQueryState.value != QueryState.Success || tokenStore.catalogUser(config) == null) {
+            _streamsQueryState.value = QueryState.Error("")
+        }
+        _additionalQueryState.value = QueryState.Error("")
+    }
+
+    @Synchronized
     fun loadServerSettings() {
-        scope.launch {
-            val webSocketClient = client
-            startLoader()
-            val response = webSocketClient.performRequest(
-                ServerSettingsRequest(
-                    config.baseUrl,
-                ),
-                serverId,
-            )
-            when (response) {
+        if (bootstrap?.isActive == true || !scope.isActive) return
+        bootstrap = scope.launch {
+            restoreCatalog()
+            when (val response = client.performRequest(ServerSettingsRequest(config.baseUrl), serverId)) {
                 is ApiResult.Success -> {
                     jitsiServerUrl = response.value.meetUrl
                     loadUserInfo()
                 }
-
-                is ApiResult.Error -> {
-                    _streamsQueryState.value = QueryState.Error("")
-                    _additionalQueryState.value = QueryState.Error("")
+                is ApiResult.Error -> catalogFailure(response.error)
+            }
+        }.also { job ->
+            job.invokeOnCompletion {
+                synchronized(this) {
+                    if (bootstrap === job) {
+                        val retry = retryOnCompletion && additionalQueryState.value != QueryState.Success
+                        retryOnCompletion = false
+                        if (retry) loadServerSettings()
+                    }
                 }
             }
         }
+    }
+
+    @Synchronized
+    internal fun networkRestored() {
+        // A cold FCM process only needs the addressed conversation.
+        if (bootstrap == null) return
+        socket?.cancel()
+        socket = null
+        when {
+            bootstrap?.isActive != true -> loadServerSettings()
+            additionalQueryState.value == QueryState.Success -> ensureRealtime()
+            else -> retryOnCompletion = true
+        }
+    }
+
+    @Synchronized
+    private fun ensureRealtime() {
+        if (socket?.isActive != true) socket = scope.launch { start() }
     }
 
     suspend fun loadUserInfo() {
@@ -1062,7 +1362,7 @@ class EventsRepository(
             verifiedOwnerRequestStillCurrent(captured, userState.servers.value.firstOrNull { it.id == serverId }, authentication,
                 userState.getTokens(serverId)?.accessToken)
         if (!current()) return
-        var response = webSocketClient.performRequest(authentication.pin(OwnUserRequest()), serverId, captured)
+        var response = fetchOwner(captured, authentication)
         // Preserve the existing one-refresh /me recovery, while recording the credential that actually verified the owner.
         if (response is ApiResult.Error && response.error.httpStatusCode == 401) {
             if (!current()) return
@@ -1070,7 +1370,7 @@ class EventsRepository(
                 is ApiResult.Success -> {
                     authentication = ProtectedRequestAuthentication(refresh.value.accessToken)
                     if (!current()) return
-                    response = webSocketClient.performRequest(authentication.pin(OwnUserRequest()), serverId, captured)
+                    response = fetchOwner(captured, authentication)
                     if (!current()) return
                     if (response is ApiResult.Error && response.error.httpStatusCode == 401)
                         userState.repo.setNeedsToReloginIfTokensCurrent(serverId, refresh.value)
@@ -1081,6 +1381,8 @@ class EventsRepository(
         when(response) {
             is ApiResult.Success -> {
                 val confirmed = userState.repo.withCurrentSession(captured, authentication) {
+                    if (!current() || !scope.isActive) return@withCurrentSession false
+                    if (!tokenStore.ownsDatabase(captured, response.value.uuid)) resetForeignCache()
                     synchronized(realtimeStateLock) {
                         if (!current()) false else {
                             tokenStore.rememberConfirmedOwner(captured, response.value.uuid)
@@ -1095,10 +1397,7 @@ class EventsRepository(
                 loadMessageReactions(response.value.uuid)
             }
 
-            is ApiResult.Error -> {
-                _streamsQueryState.value = QueryState.Error("")
-                _additionalQueryState.value = QueryState.Error("")
-            }
+            is ApiResult.Error -> catalogFailure(response.error)
         }
     }
 
@@ -1111,10 +1410,7 @@ class EventsRepository(
                 loadAllUsersInfo()
             }
 
-            is ApiResult.Error -> {
-                _streamsQueryState.value = QueryState.Error("")
-                _additionalQueryState.value = QueryState.Error("")
-            }
+            is ApiResult.Error -> catalogFailure(response.error)
         }
     }
 
@@ -1127,10 +1423,7 @@ class EventsRepository(
                 loadFolders()
             }
 
-            is ApiResult.Error -> {
-                _streamsQueryState.value = QueryState.Error("")
-                _additionalQueryState.value = QueryState.Error("")
-            }
+            is ApiResult.Error -> catalogFailure(response.error)
         }
     }
     suspend fun loadFolders() {
@@ -1151,10 +1444,7 @@ class EventsRepository(
                 loadStreamBindings()
             }
 
-            is ApiResult.Error -> {
-                _streamsQueryState.value = QueryState.Error("")
-                _additionalQueryState.value = QueryState.Error("")
-            }
+            is ApiResult.Error -> catalogFailure(response.error)
         }
     }
 
@@ -1166,46 +1456,53 @@ class EventsRepository(
                 loadSubscribedChannels()
             }
 
-            is ApiResult.Error -> {
-                _streamsQueryState.value = QueryState.Error("")
-                _additionalQueryState.value = QueryState.Error("")
-            }
+            is ApiResult.Error -> catalogFailure(response.error)
         }
     }
 
     suspend fun loadSubscribedChannels() {
+        val revisions = synchronized(realtimeStateLock) { streamRemovalRevisions.toMap() }
+        fun stillCurrent(uuid: String) = streamRemovalRevision(uuid) == (revisions[uuid] ?: 0L)
+        val cached = streams.first()
         val response = client.performRequest(StreamsRequest(), serverId)
         when(response) {
             is ApiResult.Success -> {
-                loadTopics(response.value)
+                // This unfiltered request returns the full membership list. Keep live additions and changes.
+                val subscribed = response.value.mapTo(hashSetOf()) { it.uuid }
+                for (previous in cached) {
+                    if (previous.uuid !in subscribed) {
+                        removeStreamIf(previous.uuid) {
+                            stillCurrent(previous.uuid) && streamDao.findByUuid(previous.uuid) == previous
+                        }
+                    }
+                }
+                loadTopics(response.value, ::stillCurrent)
             }
 
-            is ApiResult.Error -> {
-                _streamsQueryState.value = QueryState.Error("")
-                _additionalQueryState.value = QueryState.Error("")
-            }
+            is ApiResult.Error -> catalogFailure(response.error)
         }
     }
 
-    suspend fun loadTopics(streams: List<StreamUIO>) {
+    private suspend fun loadTopics(streams: List<StreamUIO>, stillCurrent: (String) -> Boolean) {
         val response = client.performRequest(TopicsRequest(), serverId)
         when(response) {
             is ApiResult.Success -> {
-                loadLastMessages(streams, response.value)
+                loadLastMessages(streams, response.value, stillCurrent)
             }
 
-            is ApiResult.Error -> {
-                _streamsQueryState.value = QueryState.Error("")
-                _additionalQueryState.value = QueryState.Error("")
-            }
+            is ApiResult.Error -> catalogFailure(response.error)
         }
     }
 
-    suspend fun loadLastMessages(streams: List<StreamUIO>, topics: List<TopicUIO>) {
+    private suspend fun loadLastMessages(
+        streams: List<StreamUIO>,
+        topics: List<TopicUIO>,
+        stillCurrent: (String) -> Boolean,
+    ) {
 
         val streamMessageIds = streams.mapNotNull { it.lastMessageUuid }
         val topicMessageIds = topics.mapNotNull { it.lastMessageUuid }
-        val messageIds = streamMessageIds + topicMessageIds
+        val messageIds = (streamMessageIds + topicMessageIds).distinct()
         if (!messageIds.isEmpty()) {
             for (messageIdsBatch in messageIds.chunked(100)) {
                 when (val messagesResponse = client.performRequest(
@@ -1213,36 +1510,113 @@ class EventsRepository(
                     serverId,
                 )) {
                     is ApiResult.Success -> {
-                        addLastMessages(messagesResponse.value.map { it.toLastMessageUIO() })
+                        db.withWriteTransaction<Unit> {
+                            addLastMessages(messagesResponse.value.filter { stillCurrent(it.streamUuid) }.map { it.toLastMessageUIO() })
+                        }
                     }
                     is ApiResult.Error -> {
-                        _streamsQueryState.value = QueryState.Error("")
-                        _additionalQueryState.value = QueryState.Error("")
+                        catalogFailure(messagesResponse.error)
+                        return
                     }
                 }
             }
         }
-        setInitialStreams(streams)
-        setInitialTopics(topics)
-        loadDrafts()
+        // Check inside each write transaction so a live removal always wins over an older response.
+        db.withWriteTransaction {
+            setInitialStreams(streams.filter { stillCurrent(it.uuid) })
+            setInitialTopics(topics.filter { stillCurrent(it.streamUuid) })
+        }
+        loadDrafts(stillCurrent)
     }
 
-    suspend fun loadDrafts() {
-        val webSocketClient = client ?: return
-        val response = webSocketClient.performRequest(DraftsRequest(), serverId)
-        when(response) {
-            is ApiResult.Success -> {
-                setInitialDrafts(response.value)
+    suspend fun loadDrafts(stillCurrent: (String) -> Boolean = { true }) {
+        val response = client.performRequest(DraftsRequest(), serverId)
+        if (response is ApiResult.Success) db.withWriteTransaction {
+            setInitialDrafts(response.value.filter { stillCurrent(it.streamUuid) })
+        }
+        val proof = verifiedOwnerAuthentication.value
+        if (proof == null) {
+            if (bootstrap == null) {
                 _streamsQueryState.value = QueryState.Success
                 _additionalQueryState.value = QueryState.Success
-                start()
             }
+            return
+        }
+        val server = proof.capturedServer ?: return
+        val saved = client.requireUserViewModel().repo.withCurrentSession(server, proof.authentication) {
+            if (verifiedOwnerAuthentication.value !== proof || !scope.isActive) false else {
+                tokenStore.confirmCatalog(server, proof.userUuid)
+                true
+            }
+        }
+        if (saved != true) {
+            // An authenticated catalog request can renew the session after /me.
+            // Reverify with the new credential before binding the cached catalog.
+            if (verifiedOwnerAuthentication.value === proof && bootstrap?.isActive == true &&
+                !proof.authentication.matchesAccessToken(tokenStore.get(serverId)?.accessToken)) {
+                retryOnCompletion = true
+            } else if (scope.isActive) catalogFailure(ApiError("Session changed", "SESSION_CHANGED"))
+            return
+        }
+        _streamsQueryState.value = QueryState.Success
+        _additionalQueryState.value = QueryState.Success
+        ensureRealtime()
+        publishOutbox(proof.userUuid)
+        if (tokenStore.outbox(server, proof.userUuid).any { !it.failed }) scope.launch { flushOutbox() }
+        refreshRecentHistory()
+    }
 
-            is ApiResult.Error -> {
-                _streamsQueryState.value = QueryState.Success
-                _additionalQueryState.value = QueryState.Success
-                start()
+    private suspend fun fetchPushTopic(server: ServerConfig, topic: String) =
+        client.performRequest(TopicsByIdsRequest(listOf(topic)), serverId, server)
+
+    // A push is a hint, never a message or an authorization to mark it read.
+    // False means retryable. Ignore obsolete routes and retired sessions.
+    internal suspend fun refreshFromPush(route: PushRoute): Boolean {
+        if (route.serverId != serverId || route.projectUuid != config.projectUuid || !route.topicUpdate) return true
+        val revision = streamRemovalRevision(route.streamUuid)
+        val user = client.requireUserViewModel()
+        val server = user.getServer(serverId)?.takeIf { matchesServerConfiguration(it) && !it.needsToRelogin } ?: return true
+        if (tokenStore.catalogUser(server) != route.userUuid) return true
+        val own = client.performRequest(OwnUserRequest(), serverId, server)
+        if (own is ApiResult.Error) return own.error.httpStatusCode in setOf(401, 403, 404)
+        if ((own as ApiResult.Success).value.uuid != route.userUuid) return true
+        suspend fun current() = scope.isActive && user.getServer(serverId) == server &&
+            tokenStore.catalogUser(server) == route.userUuid
+        if (!current()) return true
+        val response = fetchPushTopic(server, route.topicUuid)
+        if (response is ApiResult.Error) return response.error.httpStatusCode in setOf(401, 403, 404)
+        val topic = (response as ApiResult.Success).value.singleOrNull {
+            it.uuid == route.topicUuid && it.streamUuid == route.streamUuid
+        } ?: return true
+        if (!current()) return true
+        val page = loadConversationPage(route.streamUuid, route.topicUuid)
+        if (page is ApiResult.Error) return page.error.httpStatusCode in setOf(401, 403, 404)
+        historyMutex.withLock {
+            if (!current() || streamRemovalRevision(route.streamUuid) != revision) return true
+            if (topic.lastMessageUuid?.let(deletedMessages::contains) == true) return@withLock
+            db.withWriteTransaction {
+                val previous = topicDao.findByUuid(topic.uuid)
+                if (previous == null || WorkspaceDateTime.parse(previous.updatedAt) <= WorkspaceDateTime.parse(topic.updatedAt)) {
+                    topicDao.upsert(topic)
+                    (page as ApiResult.Success).value.firstOrNull { it.uuid == topic.lastMessageUuid }?.let {
+                        lastMessageDao.upsert(it.toLastMessageUIO())
+                    }
+                }
             }
+        }
+        _historyRefreshed.emit("${route.streamUuid}.${route.topicUuid}")
+        return true
+    }
+
+    private suspend fun refreshRecentHistory() {
+        val active = openConversation.value?.key
+        val keys = (listOfNotNull(active) + messageDao.recentConversationKeys()).distinct()
+        for (key in keys) {
+            val stream = key.substringBefore('.')
+            val topic = key.substringAfter('.')
+            if (topicDao.findByUuid(topic)?.streamUuid != stream) continue
+            val result = loadConversationPage(stream, topic)
+            if (result is ApiResult.Success) _historyRefreshed.emit(key)
         }
     }
 }

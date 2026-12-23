@@ -39,10 +39,12 @@ import androidx.test.espresso.matcher.ViewMatchers.isDisplayed
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.exordos.workspace.LocalBottomBarVisible
+import com.exordos.workspace.data.SecureTokenStore
+import com.exordos.workspace.data.remote.dto.Stream
+import com.exordos.workspace.data.remote.dto.UserResponseData
 import com.exordos.workspace.data.uio.MessageUIO
 import com.exordos.workspace.data.uio.MessagePayloadUIO
-import com.exordos.workspace.data.uio.StreamUIO
-import com.exordos.workspace.data.uio.UserUIO
+import com.exordos.workspace.data.uio.toUio
 import com.exordos.workspace.fixtures.LoopbackWorkspaceServer
 import com.exordos.workspace.fixtures.WorkspaceTestAccount
 import com.exordos.workspace.ui.EnhancedMarkdown
@@ -349,7 +351,12 @@ class MessageTextSelectionUiTest {
         olderMessages: Int = 0,
         onSend: ((String) -> Unit)? = null,
     ) {
+        val ownerInfo = UserResponseData(username = "cassi", uuid = OWNER, status = "active", avatar = "")
+        val stream = Stream(STREAM, 0, 0, 0, TIME, "CASSI selection", false, 0,
+            defaultTopicUuid = TOPIC, notificationMode = "all_messages")
         server = LoopbackWorkspaceServer { request ->
+            if (request.path.endsWith("/me/")) return@LoopbackWorkspaceServer LoopbackWorkspaceServer.Response(Json.encodeToString(ownerInfo))
+            if (request.path.endsWith("/streams/")) return@LoopbackWorkspaceServer LoopbackWorkspaceServer.Response(Json.encodeToString(listOf(stream)))
             if (request.method == "POST" && request.path == "/api/workspace/v1/messenger/messages/") {
                 onSend?.invoke(request.body)
                 LoopbackWorkspaceServer.Response("""{"uuid":"66666666-6666-4666-8666-666666666666","topic_uuid":"$TOPIC"}""")
@@ -358,12 +365,15 @@ class MessageTextSelectionUiTest {
             }
         }
         account = WorkspaceTestAccount.create(server.url)
-        val owner = UserUIO(username = "cassi", uuid = OWNER, status = "active", avatar = "")
+        SecureTokenStore(account.repo.context).apply {
+            rememberConfirmedOwner(account.config, OWNER)
+            confirmCatalog(account.config, OWNER)
+        }
+        val owner = ownerInfo.toUio()
         val author = if (own) owner else owner.copy(uuid = AUTHOR, username = "Other")
         account.repo.updateCurrentUser(owner)
         account.repo.setInitialUsers(listOf(owner, author).distinctBy { it.uuid })
-        account.repo.setInitialStreams(listOf(StreamUIO(STREAM, 0, 0, 0, TIME,
-            "CASSI selection", false, 0, defaultTopicUuid = TOPIC, notificationMode = "all_messages")))
+        account.repo.setInitialStreams(listOf(stream.toUio()))
         val message = MessageUIO(MESSAGE, TIME, TIME,
             STREAM, TOPIC, author.uuid, author.uuid,
             MessagePayloadUIO("markdown", content), own, emptyMap(), true)

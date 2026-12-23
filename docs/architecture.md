@@ -66,7 +66,8 @@ Connections are selected by the local `ServerConfig.id`. The server address and
 | --- | --- | --- |
 | Connections, selected ID, unread ordering | `ServerRepository`, Preferences DataStore `settings` | Persist across launches |
 | Access/refresh tokens and the confirmed owner used for cleanup | `SecureTokenStore`, EncryptedSharedPreferences `secure_tokens` | Scoped to connection ID and protected by Android Keystore |
-| Channels, topics, members, folders, messages, drafts, cursor | `EventsRepository`, `MutableStateFlow`, and in-memory collections | Reloaded from the API; repositories close when a connection is removed or replaced |
+| Channels, topics, members, folders, messages and drafts | `EventsRepository` and Room | A separate cache for each connection, reconciled with the API |
+| History page boundaries, in-flight requests and observed deletions | `EventsRepository` | In memory for the current repository. Opening a topic after a restart validates the cache again. |
 | Encryption keys and unfinished exchanges | `ChatKeyStorage`, `EncryptedChatKeyStore` | Separate encrypted storage scoped by server/project/user/device/stream/key |
 | Quotes, message selection, composer, decrypted presentation | Screen model / `EncryptedChatRuntime` | Scoped to the current screen and verified account |
 | Downloaded attachments | `AttachmentStorage` and file cache | Local files shared with external apps through FileProvider |
@@ -77,9 +78,105 @@ incompatible instance. `ServerRepository` serializes session changes with a mute
 a late refresh must not overwrite newer credentials or restore a removed
 connection.
 
-The project has no Room database containing the full history or general durable
-offline action queue. Optimistic messages and persisted cryptographic exchange
-state do not provide such a queue.
+## Offline operation
+
+Room contains a partial history. After a successful online catalog sync, the
+encrypted token store binds it to the connection, base URL, project and user
+confirmed by the server. An explicit credential replacement invalidates the
+binding. A refresh within the same session preserves it. Existing installations
+need one successful sync after upgrading. Restoring the display user does not
+grant a verified session for protected operations. Before publishing a new
+owner, the repository checks the previous confirmed identity. A different or
+unknown owner requires clearing the connection's cached rows in one Room
+transaction. An update from an older build with the same confirmed identity
+keeps the existing database.
+
+* The UI displays cached folders, streams and topics while the catalog updates.
+  A transient failure leaves the cached view available with a retry action.
+  A successful full stream list also reconciles removals missed while offline.
+  Only unchanged streams present before the request and missing from the
+  response go through the same cleanup as a live removal event. Each catalog
+  write checks the stream removal revision captured before the request so
+  an older response cannot restore a stream removed during the refresh.
+  Authorization failure invalidates the cached catalog binding. If a catalog
+  request renews the session after the owner check, startup verifies the new
+  credential before publishing the refreshed catalog.
+* Entering the foreground and regaining a validated default network trigger
+  synchronization. Concurrent startup requests share a load. Each connection
+  owns one realtime loop. Reconnect preserves its cursor. Refresh includes the
+  open conversation and up to three locally stored conversations with the most
+  recent messages, ranked by instant across UTC offsets. A complete latest
+  page reconciles deletions in the returned
+  time range. A full page preserves older history and ambiguous boundary ties.
+  Empty responses and rows newer than the returned head require explicit
+  deletion events or authoritative cursor recovery before removal.
+* An authenticated, non-replayed topic notification enqueues a connected
+  WorkManager job scoped to the conversation. The worker checks the registration,
+  account and project again, then refreshes topic metadata and the first page
+  without opening a screen or acknowledging messages. A successful page
+  clears a previous first-page error in the open conversation. The topic
+  preview respects message deletions and stream membership removals that
+  occurred while the request was in flight. WorkManager stores identifiers
+  only. Android may defer execution.
+* The ordinary text composer saves queued sends in encrypted preferences before
+  clearing input. Repeated taps during that write produce one entry. Delivery
+  runs independently so the next message can be composed immediately. The
+  first attempt and retries use the same canonical UUID.
+  Server confirmation replaces the pending row with the returned placement.
+  Delivery checks the live account and stream protection again. A definitive
+  rejection or exhaustion of automatic delivery attempts exposes manual retry.
+  If queuing fails, the input stays available and the client skips the POST.
+  Pending rows cannot be edited on the server or used as page markers.
+  An ordinary topic with no cached
+  messages keeps its composer alongside the retry action if history fails.
+  When the text matches a saved draft, the queued send records the draft ID
+  and revision. After delivery, cleanup retries only the conditional draft
+  deletion and leaves a subsequent revision intact. Sign-out removes the queue.
+* Attachments, protected messages, edits, reactions and calls require a live
+  connection. A failed file upload keeps the composer intact. Unvisited history
+  and uncached files require a network request.
+
+## Conversation history
+
+The standard Exordos build uses the Workspace implementation in
+`ConversationHistory.kt`, `EventsRepository` and `ChatDialogViewModel`.
+The original implementation and its tests are licensed under Apache-2.0.
+The APK includes the license under `assets/licenses/`. Existing dependencies,
+fonts and other third-party materials retain their own licenses.
+
+The following observable behavior defines compatibility with the tg.3 prototype.
+
+- On entry, render the topic's Room rows while checking the newest page. A
+  successful check is reusable for 60 seconds unless the topic is stale or a
+  known head or first unread message is absent. After a pause, resume requests
+  a fresh page. An unmatched topic update gives the message event 250 ms to
+  arrive before checking with the server.
+- Readers of the same page in the same repository generation share a request.
+  The last reader leaving cancels it. Reconcile results with live edits, deletes,
+  local acknowledgments and pending sends before publishing the list.
+- Fetch up to 100 messages per page. Render each UUID once, ordered by the
+  absolute creation time and then UUID. A gap between cached rows and the
+  newest page needs older pages before those rows belong in the same list.
+- Opening from Inbox can require older pages to find the first unread row.
+  The initial search loads up to four additional pages. Deeper messages
+  remain available by scrolling. Receiving a page does not mark the topic read.
+  Only visible incoming unread rows in a resumed conversation qualify for individual acknowledgments.
+  Explicit read-through remains a separate action.
+- Follow new messages at the bottom. While the reader is browsing older
+  messages, keep the visible position. Resume following after returning to the
+  bottom. The encrypted chat uses the same ordering and scroll rules. The
+  conversation list disables the stretch effect at its edges to avoid continuous
+  redraws after a fling over a resized attachment.
+
+The Room schema stays at version 2. The package name, account storage,
+push registration, key storage, Workspace HTTP API and event transport are
+unchanged. A fallback build needs the same signing identity and package,
+and a higher version code. The previous client cannot display or drain the
+encrypted outbox. Its per-connection logout also leaves those entries in
+storage. Returning to an outbox-aware build can resume delivery for the same
+verified account. Drain pending sends and conditional draft cleanup before
+testing a fallback to the previous client. A general rollback with pending
+work requires a build that still handles that queue.
 
 ## HTTP and authentication
 

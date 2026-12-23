@@ -89,7 +89,7 @@ class EncryptedChatRuntime internal constructor(
     private val observer: Job = coroutineScope.launch {
         merge(
             repo.streams.onEach { streams -> stream.value = streams.firstOrNull { it.uuid == streamId } }.map { Unit },
-            repo.currentUser.map { Unit }, storedBindings.onEach { streamBindings.value = it }.map { Unit }, repo.messages.map { Unit },
+            repo.currentUser.map { Unit }, storedBindings.onEach { streamBindings.value = it }.map { Unit }, repo.messageDao.observeEncryptedMessages(streamId).map { Unit },
             user.selectedServer.map { Unit },
             user.accessToken.map { Unit }, repo.verifiedOwnerAuthentication.map { Unit },
             ConfirmedAccountContext.invalidations.map { Unit },
@@ -307,7 +307,7 @@ class EncryptedChatRuntime internal constructor(
         when (val history = client.performRequest(confirmed.pin(MessagesRequest(streamId, null,  100, null)), serverId, captured)) {
             is ApiResult.Success -> {
                 requireBound(confirmed)
-                repo.messageDao.upsert(history.value.filter { it.streamUuid == streamId })
+                repo.addMessages(history.value.filter { it.streamUuid == streamId })
             }
             is ApiResult.Error -> { mutableState.value = mutableState.value.copy(error = EncryptedChatFailure.UNAVAILABLE) }
         }
@@ -315,7 +315,7 @@ class EncryptedChatRuntime internal constructor(
     }
 
     private suspend fun wireMessages(): List<MessageUIO> = latestEncryptedChatWireMessages(
-        repo.messages.first(), emptyList(), streamId)
+        repo.messageDao.observeEncryptedMessages(streamId).first(), emptyList(), streamId)
 
     internal suspend fun refresh(force: Boolean = false) = refreshMutex.withLock {
         val active = readySession()

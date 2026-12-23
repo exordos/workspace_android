@@ -1,5 +1,6 @@
 package com.exordos.workspace.modules.chatdialog
 
+import com.exordos.workspace.data.SecureTokenStore
 import com.exordos.workspace.data.uio.toUio
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.assertIsDisplayed
@@ -103,11 +104,15 @@ class ChatTimestampRegressionTest {
         assertNull(chat.nextMessageByUuid("late"))
     }
 
-    @Test fun latestHistoryReadBoundaryUsesTheNewestAbsoluteInstant(): Unit = runBlocking {
+    @Test fun refreshDoesNotAcknowledgeAWholePageButExplicitReadThroughStillWorks(): Unit = runBlocking {
         showConversation(listOf(message("early", "2026-10-30T00:15:00+03:00"),
             message("late", "2026-10-29T21:30:00Z")))
-        readUpToRequests.clear()
+        compose.onNodeWithTag("chat-message-late").assertIsDisplayed()
         chat.loadLatestMessages()
+        assertTrue("Reloading history must not acknowledge hidden messages", readUpToRequests.isEmpty())
+        val newest = chat.streamTopicMessages.value["$STREAM.$TOPIC"].orEmpty().last()
+        assertEquals("late", newest.uuid)
+        chat.markMessagesReadUpTo(newest.uuid)
         assertEquals(listOf("/api/workspace/v1/messenger/messages/late/actions/read_up_to/invoke"),
             readUpToRequests.toList())
     }
@@ -135,10 +140,10 @@ class ChatTimestampRegressionTest {
         compose.onNodeWithTag("message-composer-input").performTextInput("CASSI offset message")
         compose.onNodeWithTag("message-composer-send").performClick()
         compose.waitUntil(5_000) {
-            runBlocking { account.repo.messageDao.observeMessages(STREAM, TOPIC).first() }
+            runBlocking { account.repo.conversationHistory(STREAM, TOPIC).first() }
                 .any { it.payload.content == "CASSI offset message" }
         }
-        val pending = account.repo.messageDao.observeMessages(STREAM, TOPIC).first()
+        val pending = account.repo.conversationHistory(STREAM, TOPIC).first()
             .single { it.payload.content == "CASSI offset message" }
         assertTrue(pending.createdAt.endsWith("Z"))
         assertEquals(pending.createdAt, pending.updatedAt)
@@ -149,14 +154,19 @@ class ChatTimestampRegressionTest {
         }
         compose.onNodeWithTag("chat-message-$CONFIRMED").assertIsDisplayed()
         assertEquals(
-            listOf(SendMessageRequestData(STREAM, TOPIC, MessageResponsePayload("markdown", "CASSI offset message"))),
+            listOf(SendMessageRequestData(STREAM, TOPIC, MessageResponsePayload("markdown", "CASSI offset message"), pending.uuid)),
             sendRequests.toList(),
         )
     }
 
     private suspend fun showConversation(history: List<MessageResponse>) {
+        val owner = UserResponseData(username = "cassi", uuid = OWNER, status = "active", avatar = "")
+        val stream = Stream(STREAM, 0, 0, 0, history.first().createdAt,
+            "CASSI timestamps", false, 0, defaultTopicUuid = TOPIC, notificationMode = "all_messages")
         server = LoopbackWorkspaceServer { request ->
             when {
+                request.path.endsWith("/me/") -> LoopbackWorkspaceServer.Response(Json.encodeToString(owner))
+                request.path.endsWith("/streams/") -> LoopbackWorkspaceServer.Response(Json.encodeToString(listOf(stream)))
                 request.path.endsWith("/actions/read_up_to/invoke") -> {
                     readUpToRequests += request.path
                     LoopbackWorkspaceServer.Response("{}")
@@ -172,11 +182,13 @@ class ChatTimestampRegressionTest {
             }
         }
         account = WorkspaceTestAccount.create(server.url)
-        val owner = UserResponseData(username = "cassi", uuid = OWNER, status = "active", avatar = "")
+        SecureTokenStore(account.repo.context).apply {
+            rememberConfirmedOwner(account.config, OWNER)
+            confirmCatalog(account.config, OWNER)
+        }
         account.repo.updateCurrentUser(owner.toUio())
         account.repo.setInitialUsers(listOf(owner).map { it.toUio() })
-        account.repo.setInitialStreams(listOf(Stream(STREAM, 0, 0, 0, history.first().createdAt,
-            "CASSI timestamps", false, 0, defaultTopicUuid = TOPIC, notificationMode = "all_messages")).map { it.toUio() })
+        account.repo.setInitialStreams(listOf(stream.toUio()))
         account.repo.addMessages(history.map { it.toUio() })
         chat = withContext(Dispatchers.Main) {
             ChatDialogViewModel(account.api, account.user, "CASSI timestamps", STREAM, "Topic", TOPIC,

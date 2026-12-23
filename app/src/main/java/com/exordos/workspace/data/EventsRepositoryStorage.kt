@@ -44,6 +44,11 @@ class EventsRepositoryStore(
     }
 
     @Synchronized
+    internal fun networkRestored() {
+        repos.values.forEach { it.networkRestored() }
+    }
+
+    @Synchronized
     fun syncWith(servers: List<ServerConfig>) {
         val ids = servers.map { it.id }.toSet()
 

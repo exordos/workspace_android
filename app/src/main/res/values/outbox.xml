@@ -1,0 +1,4 @@
+<resources>
+    <string name="outbox_pending">Queued</string>
+    <string name="outbox_retry">Not sent · Retry</string>
+</resources>

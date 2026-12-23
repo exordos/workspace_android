@@ -1,6 +1,7 @@
 package com.exordos.workspace.modules.chatdialog
 
 import com.exordos.workspace.data.WorkspaceDateTime
+import com.exordos.workspace.data.orderedHistory
 import com.exordos.workspace.data.remote.dto.parseCanonicalUuid
 import com.exordos.workspace.data.uio.MessageUIO
 import com.exordos.workspace.modules.encryptedchat.EncryptedChatSessionState
@@ -37,11 +38,9 @@ internal fun deriveChatHistoryPresentation(
     encrypted: Boolean,
     viewerUuid: String?,
     encryption: EncryptedChatSessionState,
+    alreadyOrdered: Boolean = false,
 ): ChatHistoryPresentation {
-    val ordered = visibleMessages?.distinctBy { it.uuid }
-        ?.map { it to WorkspaceDateTime.parse(it.createdAt) }
-        ?.sortedWith(compareBy<Pair<MessageUIO, Instant>> { it.second }.thenBy { it.first.uuid })
-        ?.map { it.first }
+    val ordered = if (alreadyOrdered) visibleMessages else visibleMessages?.let { orderedHistory(it) }
     val latest = mutableMapOf<OwnGenerationRequestKey, Pair<Instant, String>>()
     val ownRequests = mutableSetOf<OwnGenerationRequestKey>()
     val keyRequestsByUuid = mutableMapOf<String, MessageUIO>()

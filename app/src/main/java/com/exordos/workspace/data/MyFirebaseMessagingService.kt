@@ -22,7 +22,7 @@ class MyFirebaseMessagingService: FirebaseMessagingService() {
     override fun onMessageReceived(message: RemoteMessage) {
         message.data["payload"]?.let {
             // New Workspace protocol is data-only and never falls through to plaintext legacy parsing.
-            runCatching { WorkspacePushNotifications(this).receive(it) }
+            runCatching { WorkspacePushNotifications(this).receive(it) { route -> ConversationSyncWorker.enqueue(this, route) } }
             return
         }
 
