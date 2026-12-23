@@ -682,10 +682,28 @@ class EncryptedChatRuntimeInstrumentedTest {
             val created = requireNotNull(viewModel.createdStream)
             assertFalse(created.encryption)
             assertNull(created.currentEncryptionKeyUuid)
+            assertEquals(PROJECT, created.projectId)
             assertTrue(legacy.repo.streams.first().any { it.uuid == created.uuid && !it.encryption })
             assertEquals(stagedBefore, keys.listStagedCreations(legacy.keyScope).map { it.creationId })
             assertTrue(keys.listChatKeys(legacy.keyScope, created.uuid).isEmpty())
         } finally { viewModel.viewModelScope.cancel() }
+    }
+
+    @Test fun onlyConfirmedOrdinaryCreationCanSupplyAMissingLegacyProject() = runBlocking {
+        val legacy = account(backend.owner.toUio(), "synthetic-access", projectUuid = null)
+        val chat = backend.stream.toUio().copy(
+            uuid = UUID.randomUUID().toString(), userUuid = OWNER, projectId = PROJECT,
+            encryption = false, currentEncryptionKeyUuid = null,
+        )
+        legacy.repo.updateStream(chat)
+        legacy.repo.addStream(chat.copy(encryption = true))
+        legacy.repo.addStream(chat.copy(userUuid = backend.participant.uuid))
+        assertFalse(legacy.repo.streams.first().any { it.uuid == chat.uuid })
+        owner.repo.addStream(chat.copy(projectId = UUID.randomUUID().toString()))
+        assertFalse(owner.repo.streams.first().any { it.uuid == chat.uuid })
+
+        legacy.repo.addStream(chat)
+        assertEquals(PROJECT, legacy.repo.streams.first().single { it.uuid == chat.uuid }.projectId)
     }
 
     @Test fun definitivelyRejectedEncryptedCreationDiscardsKeyAndAllowsCorrectedAttempt() = runBlocking {

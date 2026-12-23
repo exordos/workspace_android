@@ -238,6 +238,10 @@ class EncryptedConversationUiTest {
         repo.setInitialStreams(listOf(fixture.stream).map { it.toUio() })
         repo.setInitialStreamBindings(fixture.bindings.map { it.toUio() })
         repo.addMessages(fixture.messages.toList().map { it.toUio() })
+        // This fixture seeds the catalog by hand. Bind those rows to the verified
+        // owner just as a successful catalog fetch does before loading media.
+        tokens.confirmCatalog(config, OWNER)
+        assertEquals(OWNER, tokens.catalogUser(config))
         chat = withContext(Dispatchers.Main) {
             ChatDialogViewModel(api, user, "Команда продукта", STREAM, "Общий чат", TOPIC,
                 false, events, null, AttachmentStorage(context, api))
