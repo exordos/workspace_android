@@ -138,11 +138,13 @@ class NotificationIndicatorRepositoryTest {
         val other = folder()
         repository.setInitialFolders(listOf(selected, other).map { it.toUio() })
         repository.updateCurrentlySelectedFolder(selected.toUio())
+        // Equal creation times use the same UUID tie-break as the folder tabs.
+        assertEquals(listOf(other.toUio(), selected.toUio()), repository.folders.first())
         val authoritative = other.copy(unreadCount = 3)
 
         repository.didReceiveFolderEvent(Json.encodeToString(authoritative), "updated")
 
-        assertEquals(listOf(selected.toUio(), authoritative.toUio()), repository.folders.first())
+        assertEquals(listOf(authoritative.toUio(), selected.toUio()), repository.folders.first())
         assertEquals(selected.toUio(), repository.currentlySelectedFolder.value)
     }
 
