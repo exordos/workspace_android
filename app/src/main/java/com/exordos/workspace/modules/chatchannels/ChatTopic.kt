@@ -84,9 +84,6 @@ fun ChatTopic(
                 .combinedClickable(
                     enabled = enabled,
                     onClick = onRecipientSelected ?: {
-                        scope.launch {
-                            viewModel.updateSelectedChat(null)
-                        }
                         viewModel.currentTopicName = item.name
                         requireNotNull(navController).navigate(
                             ChatFlow.ChatDialog(

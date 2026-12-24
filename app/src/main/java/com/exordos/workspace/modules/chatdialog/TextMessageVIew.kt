@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
@@ -55,6 +54,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -309,19 +310,23 @@ fun TextMessageView(
                                 }
                             }
                         }
-                        Spacer(modifier = Modifier.widthIn(min = 20.dp))
-                        val messageTime = when {
-                            pending == null -> WorkspaceDateTime.formatTime(item.createdAt)
-                            pending.failed -> stringResource(R.string.outbox_retry)
-                            else -> stringResource(R.string.outbox_pending)
+                        // Keep the timestamp and wrapping stable when delivery is confirmed.
+                        val timeColor = if (encrypted) LocalWorkspaceColorsPalette.current.textHeaders
+                            else LocalWorkspaceColorsPalette.current.messageTimeColor
+                        Box(Modifier.width(20.dp), contentAlignment = Alignment.Center) {
+                            if (pending != null && !pending.failed) {
+                                val status = stringResource(R.string.outbox_pending)
+                                Text("…", color = timeColor, fontSize = 14.sp, fontFamily = InterFontFamily,
+                                    modifier = Modifier.clearAndSetSemantics { contentDescription = status })
+                            }
                         }
                         Text(
-                            text = messageTime,
+                            text = if (pending?.failed == true) stringResource(R.string.outbox_retry)
+                                else WorkspaceDateTime.formatTime(item.createdAt),
                             modifier = if (pending?.failed == true) {
                                 Modifier.clickable { viewModel.repo.retryText(item.uuid) }
                             } else Modifier,
-                            color = if (encrypted) LocalWorkspaceColorsPalette.current.textHeaders
-                                else LocalWorkspaceColorsPalette.current.messageTimeColor,
+                            color = timeColor,
                             fontSize = 14.sp,
                             fontFamily = InterFontFamily,
                         )

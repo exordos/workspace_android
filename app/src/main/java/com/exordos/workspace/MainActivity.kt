@@ -21,6 +21,11 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -74,6 +79,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavBackStackEntry
+import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavGraphBuilder
 import androidx.navigation.NavHostController
@@ -614,6 +621,16 @@ private fun DestinationIcon(
     }
 }
 
+private const val CHAT_RETURN_MS = 180
+
+// Both halves of a pop must finish together. Keep the default for other destinations.
+private val returnFromChat: AnimatedContentTransitionScope<NavBackStackEntry>.() -> EnterTransition? = {
+    val from = initialState.destination
+    if (from.hasRoute<ChatFlow.ChatDialog>() || from.hasRoute<HomeFlow.ChatDialog>()) {
+        fadeIn(tween(CHAT_RETURN_MS))
+    } else null
+}
+
 @Composable
 fun HomeNavigation(
     workspaceApiClient: WorkspaceAPIClient,
@@ -628,22 +645,22 @@ fun HomeNavigation(
         composable<HomeFlow.HomeBase> {
             HomeScreen(homeViewModel, navController)
         }
-        composable<HomeFlow.HomeInbounds> {
+        composable<HomeFlow.HomeInbounds>(popEnterTransition = returnFromChat) {
             val homeInboundsViewModelFactory = remember { HomeInboundsViewModelFactory(eventsRepositoryStore, workspaceApiClient) }
             val homeInboundsViewModel: HomeInboundsViewModel = viewModel(factory = homeInboundsViewModelFactory)
             HomeInboundsScreen(homeInboundsViewModel, navController)
         }
-        composable<HomeFlow.HomeDrafts> {
+        composable<HomeFlow.HomeDrafts>(popEnterTransition = returnFromChat) {
             val homeDraftsViewModelFactory = remember { HomeDraftsViewModelFactory(eventsRepositoryStore, workspaceApiClient) }
             val homeDraftsViewModel: HomeDraftsViewModel = viewModel(factory = homeDraftsViewModelFactory)
             HomeDraftsScreen(homeDraftsViewModel, navController)
         }
-        composable<HomeFlow.HomeMentions> {
+        composable<HomeFlow.HomeMentions>(popEnterTransition = returnFromChat) {
             val homeMentionsViewModelFactory = remember { HomeMentionsViewModelFactory(eventsRepositoryStore, workspaceApiClient) }
             val homeMentionsViewModel: HomeMentionsViewModel = viewModel(factory = homeMentionsViewModelFactory)
             HomeMentionsScreen(homeMentionsViewModel, navController)
         }
-        composable<HomeFlow.ChatDialog> {
+        composable<HomeFlow.ChatDialog>(popExitTransition = { fadeOut(tween(CHAT_RETURN_MS)) }) {
             val args = it.toRoute<HomeFlow.ChatDialog>()
             ConversationDestination(
                 ChatFlow.ChatDialog(args.title, args.chatId, args.topicName, args.topicUuid,
@@ -697,7 +714,7 @@ fun ChatNavigation(
         onDeepLinkHandled()
     }
     NavHost(navController = navController, startDestination = ChatFlow.ChatList) {
-        composable<ChatFlow.ChatList> {
+        composable<ChatFlow.ChatList>(popEnterTransition = returnFromChat) {
             ChatScreen(chatViewModel, navController)
         }
         conversationDestinations(navController, workspaceApiClient, eventsRepositoryStore, user)
@@ -733,7 +750,11 @@ internal fun NavGraphBuilder.conversationDestinations(
     eventsRepositoryStore: EventsRepositoryStore,
     user: UserViewModel,
 ) {
-    composable<ChatFlow.ChatDialog> {
+    composable<ChatFlow.ChatDialog>(
+        popExitTransition = {
+            if (targetState.destination.hasRoute<ChatFlow.ChatList>()) fadeOut(tween(CHAT_RETURN_MS)) else null
+        },
+    ) {
         ConversationDestination(it.toRoute(), navController, workspaceApiClient, eventsRepositoryStore, user)
     }
     composable<ChatFlow.ChatUserInfo> {

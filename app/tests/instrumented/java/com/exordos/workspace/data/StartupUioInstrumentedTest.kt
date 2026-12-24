@@ -13,6 +13,7 @@ import com.exordos.workspace.data.remote.dto.MessageReactionsRequest
 import com.exordos.workspace.data.remote.dto.MessagesRequest
 import com.exordos.workspace.data.remote.dto.ProjectsRequest
 import com.exordos.workspace.data.remote.dto.SendMessageRequestData
+import com.exordos.workspace.data.remote.dto.SendMessageResponse
 import com.exordos.workspace.data.remote.dto.ServerSettingsRequest
 import com.exordos.workspace.data.remote.dto.StreamBindingsRequest
 import com.exordos.workspace.data.remote.dto.TokenRefreshResponse
@@ -338,6 +339,46 @@ class StartupUioInstrumentedTest {
             "2026-01-02T00:00:00Z", "CASSI offline")
         assertTrue(repo.queueText(pending.asMessage()))
         return repo
+    }
+
+    @Test fun confirmationReplacesTheQueuedBubbleBeforeDraftCleanup(): Unit = runBlocking {
+        val repo = queueOneText()
+        val pending = repo.outbox.value.single()
+        val history = repo.conversationHistory(pending.stream, pending.topic).produceIn(this)
+        try {
+            withTimeout(5_000) {
+                assertEquals(listOf(pending.id), history.receive().map { it.uuid })
+                repo.reconcileQueuedText(pending, SendMessageResponse("placed", pending.topic))
+                assertEquals(listOf("placed"), history.receive().map { it.uuid })
+            }
+        } finally {
+            history.cancel()
+        }
+    }
+
+    @Test fun sendingAgainBeforeOutboxCleanupDoesNotRestoreTheConfirmedMessage(): Unit = runBlocking {
+        val repo = queueOneText()
+        assertSecondSendKeepsOnlyTheServerCopy(repo, repo.outbox.value.single())
+    }
+
+    @Test fun confirmationBeforeFirstQueuePublicationKeepsOnlyTheServerCopy(): Unit = runBlocking {
+        val repo = prepareDelivery()
+        val first = QueuedText(server.url, "project", "person", "stream", "topic", "saved",
+            "2026-01-02T00:00:00Z", "First")
+        // A worker can see the persisted send before queueText publishes it to the UI.
+        assertTrue(SecureTokenStore(repo.context).updateOutbox(account.config, first, remove = false))
+        assertTrue(repo.outbox.value.isEmpty())
+        assertSecondSendKeepsOnlyTheServerCopy(repo, first)
+    }
+
+    private suspend fun assertSecondSendKeepsOnlyTheServerCopy(repo: EventsRepository, first: QueuedText) {
+        repo.reconcileQueuedText(first, SendMessageResponse("placed", first.topic))
+        // Interleave a second send between Room confirmation and durable outbox cleanup.
+        val next = first.copy(id = "next", content = "Second", timestamp = "2026-01-02T00:00:01Z")
+        assertTrue(repo.queueText(next.asMessage()))
+        val history = withTimeout(5_000) { repo.conversationHistory(first.stream, first.topic).first() }
+        assertEquals(listOf("placed", "next"), history.map { it.uuid })
+        assertEquals(listOf("next"), repo.outbox.value.map { it.id })
     }
 
     @Test fun ambiguousSendSurvivesProcessRestartWithOneCanonicalId(): Unit = runBlocking {

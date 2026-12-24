@@ -21,7 +21,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CancellationException
@@ -321,8 +320,6 @@ class ChatViewModel(
             started = SharingStarted.WhileSubscribed(5_000),
             initialValue = QueryState.Idle,
         )
-    private val _topicsQueryState = MutableStateFlow<QueryState>(QueryState.Idle)
-    val topicsQueryState: StateFlow<QueryState> = _topicsQueryState
 
     var createdStream: StreamUIO? = null
     private val _createQueryState = MutableStateFlow<QueryState>(QueryState.Idle)
@@ -368,9 +365,8 @@ class ChatViewModel(
         _chatToAdd.value = chatToAdd
     }
 
-    suspend fun updateSelectedChat(newChat: StreamUIO?) {
-        _currentlySelectedStream.update { newChat }
-        _topicsQueryState.value = if (newChat == null) QueryState.Idle else QueryState.Success
+    fun updateSelectedChat(newChat: StreamUIO?) {
+        _currentlySelectedStream.value = newChat
     }
 
     suspend fun loadServerSettings() {

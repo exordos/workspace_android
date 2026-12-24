@@ -138,12 +138,22 @@ trailing newline and must not break formatting checks on source files.
    Renew the session during catalog loading. A successful push must notify
    the open conversation and leave a previously deleted preview empty.
    Include recent topics whose timestamps use different offsets.
-   Hold two read responses in a chat with five unread messages in two folders.
+   Open an unread topic and return while navigation is still in progress.
+   Swipe left before the panel settles and check that the topic is visible.
+   Also interrupt a rightward dismissal with a left swipe. After a normal
+   return, check that the conversation is gone and the topic panel is in
+   place within 250 ms on the Compose test clock.
+   Send a message at the bottom of a full conversation. Delay confirmation,
+   return a different ID and check the previous row and the sent bubble on
+   successive frames. Only one copy of the message should be visible.
+   Hold two read responses in a chat with five active unread messages in two folders.
    Verify the topic, chat, both active folder totals and Chat badge change
    immediately. Expect three unread, then four after a new arrival. Release
    responses in reverse order and replay the read event. Only the pending
-   backgrounds should change. Retry offline across a restart, switch accounts,
-   and verify that locked and offscreen messages remain unread.
+   backgrounds should change. Mute the chat and check that the navigation
+   badge excludes quiet messages and archived chats. Retry offline across a
+   restart, switch accounts, and verify that locked and offscreen messages
+   remain unread.
 5. Test updating without uninstalling on an isolated installation. Record the
    application UID, first install time, authenticated account, cached message
    and ability to read a synthetic chat key. Use the same signing identity

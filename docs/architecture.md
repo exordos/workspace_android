@@ -152,6 +152,10 @@ keeps the existing database.
   runs independently so the next message can be composed immediately. The
   first attempt and retries use the same canonical UUID.
   Server confirmation replaces the pending row with the returned placement.
+  History reads the Room rows and pending sends under the same lock as
+  confirmation, even when the server assigns a different message ID.
+  The queued indicator uses the gap next to the timestamp so confirmation
+  does not rewrap the text or resize the bubble.
   Delivery checks the live account and stream protection again. A definitive
   rejection or exhaustion of automatic delivery attempts exposes manual retry.
   If queuing fails, the input stays available and the client skips the POST.
@@ -241,7 +245,7 @@ The following observable behavior defines compatibility with the tg.3 prototype.
   same pre-request confirmation snapshot as the full catalog.
   Stream and topic notification changes reclassify outstanding reads, including
   topic overrides. A permanent refusal removes just that pending entry.
-  The workspace badge counts each
+  The Chat navigation badge sums the projected active unread count of each
   non-archived stream once across all folders.
 - Follow new messages at the bottom. While the reader is browsing older
   messages, keep the visible position. Resume following after returning to the

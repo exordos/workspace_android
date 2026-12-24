@@ -105,6 +105,7 @@ import com.exordos.workspace.data.uio.StreamBindingUIO
 import com.exordos.workspace.data.remote.dto.StreamsRequest
 import com.exordos.workspace.data.push.PushRoute
 import com.exordos.workspace.data.remote.dto.SendMessageRequest
+import com.exordos.workspace.data.remote.dto.SendMessageResponse
 import com.exordos.workspace.data.remote.dto.TopicsByIdsRequest
 import com.exordos.workspace.data.remote.dto.TopicsRequest
 import com.exordos.workspace.data.uio.TopicUIO
@@ -328,6 +329,8 @@ class EventsRepository(
     private val staleConversations = mutableSetOf<String>()
     private val requestedConversations = mutableSetOf<String>()
     private val sending = Mutex()
+    // Guarded by historyMutex until the durable outbox no longer contains the confirmed send.
+    private val confirmedOutboxIds = mutableSetOf<String>()
     private val queued = MutableStateFlow<List<QueuedText>>(emptyList())
     internal val outbox = queued.asStateFlow()
     private val pendingMessageUuids = MutableStateFlow<Set<String>>(emptySet())
@@ -396,6 +399,7 @@ class EventsRepository(
         counterChecks.values.forEach { it.cancel() }
         counterChecks.clear()
         deletedMessages.clear()
+        confirmedOutboxIds.clear()
         removedTopics.value = emptySet()
         db.withWriteTransaction {
             // The cache belongs to the old user. Undelivered intents are already owner-scoped.
@@ -558,11 +562,15 @@ class EventsRepository(
     internal fun conversationHistory(streamUuid: String, topicUuid: String): Flow<List<MessageUIO>> {
         val key = "$streamUuid.$topicUuid"
         val bounds = windows.map { it[key]?.lowerBound }.distinctUntilChanged()
-        return combine(messageDao.observeMessages(streamUuid, topicUuid), bounds, pendingMessageUuids, queued) { rows, _, pending, outgoing ->
-            // The Room invalidation can race the publication of a completed page.
-            val boundary = historyMutex.withLock { windows.value[key]?.lowerBound }
+        val changes = db.invalidationTracker.createFlow("MessageUIO")
+        return combine(changes, bounds, pendingMessageUuids, queued) { _, _, _, _ ->
+            // The Room notification and outbox update can arrive in either order. Read one
+            // snapshot so confirmation cannot briefly remove the bubble or show both IDs.
+            val (rows, outgoing, boundary) = historyMutex.withLock {
+                Triple(messageDao.loadConversation(streamUuid, topicUuid), queued.value, windows.value[key]?.lowerBound)
+            }
             val local = outgoing.filter { it.stream == streamUuid && it.topic == topicUuid }.map { it.asMessage() }
-            orderedHistory(rows.filter(::inProject) + local, boundary, pending + local.map { it.uuid })
+            orderedHistory(rows.filter(::inProject) + local, boundary, pendingMessageUuids.value + local.map { it.uuid })
         }.distinctUntilChanged().flowOn(Dispatchers.Default)
     }
 
@@ -648,8 +656,9 @@ class EventsRepository(
         }
     }
 
-    private fun publishOutbox(author: String) {
-        queued.value = tokenStore.outbox(config, author).filterNot { it.delivered }
+    private suspend fun publishOutbox(author: String) = historyMutex.withLock {
+        // A second send can reload the queue after Room confirmation but before cleanup.
+        queued.value = tokenStore.outbox(config, author).filterNot { it.delivered || it.id in confirmedOutboxIds }
     }
 
     /** Persist an explicit plain-text send before clearing the composer. */
@@ -711,7 +720,9 @@ class EventsRepository(
                 draftDao.deleteRevision(uuid, revision)
             }
         }
-        return tokenStore.updateOutbox(server, entry, remove = true)
+        if (!tokenStore.updateOutbox(server, entry, remove = true)) return false
+        historyMutex.withLock { confirmedOutboxIds.remove(entry.id) }
+        return true
     }
 
     internal suspend fun flushOutbox(finalAttempt: Boolean = false): Boolean = sending.withLock {
@@ -721,7 +732,7 @@ class EventsRepository(
         val author = tokenStore.catalogUser(server) ?: return@withLock true
         val entries = tokenStore.outbox(server, author).filterNot { it.failed }
         if (entries.isEmpty()) return@withLock true
-        fun retryLater(): Boolean {
+        suspend fun retryLater(): Boolean {
             if (finalAttempt) {
                 val pending = tokenStore.outbox(server, author)
                 pending.filter { !it.delivered && !it.failed && it in entries }.forEach {
@@ -755,9 +766,7 @@ class EventsRepository(
             if (!scope.isActive || tokenStore.catalogUser(server) != author) return@withLock false
             when {
                 result is ApiResult.Success -> {
-                    reconcileSentMessage(entry.id, entry.asMessage().copy(
-                        uuid = result.value.uuid, topicUuid = result.value.topicUuid,
-                    ))
+                    reconcileQueuedText(entry, result.value)
                     if (!finishDelivery(server, auth, entry)) complete = false
                 }
                 result == null || result is ApiResult.Error && result.error.httpStatusCode in setOf(400, 403, 404, 409, 413, 422) -> {
@@ -831,8 +840,19 @@ class EventsRepository(
         _messageDeletedEvents.emit(messageUuid)
     }
 
-    /** Keep the server event if it reached Room before the corresponding HTTP response. */
+    internal suspend fun reconcileQueuedText(entry: QueuedText, placement: SendMessageResponse) = historyMutex.withLock {
+        storeSentMessageLocked(entry.id, entry.asMessage().copy(uuid = placement.uuid, topicUuid = placement.topicUuid))
+        // A worker can confirm this durable entry before its first publication to the UI.
+        confirmedOutboxIds.add(entry.id)
+        queued.update { entries -> entries.filterNot { it.id == entry.id } }
+    }
+
     suspend fun reconcileSentMessage(pendingUuid: String, confirmed: MessageUIO) = historyMutex.withLock {
+        storeSentMessageLocked(pendingUuid, confirmed)
+    }
+
+    /** Keep the server event if it reached Room before the corresponding HTTP response. */
+    private suspend fun storeSentMessageLocked(pendingUuid: String, confirmed: MessageUIO) {
         db.withWriteTransaction {
             val existing = messageDao.findByUuid(confirmed.uuid)
             if (pendingUuid != confirmed.uuid) {

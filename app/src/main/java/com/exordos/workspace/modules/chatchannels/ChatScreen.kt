@@ -321,9 +321,6 @@ internal fun MessengerCatalog(
     onRecipientSelected: ((StreamUIO, String, String) -> Unit)? = null,
 ) {
     val selectingRecipient = onRecipientSelected != null
-    var showMessengerDetail by remember { mutableStateOf(false) }
-    val selectedStream by chatViewModel.currentlySelectedStream.collectAsStateWithLifecycle()
-    val showDetail = if (selectingRecipient) selectedStream != null else showMessengerDetail
     var recipientFolderId by rememberSaveable { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val folders by chatViewModel.folders.collectAsStateWithLifecycle()
@@ -331,13 +328,9 @@ internal fun MessengerCatalog(
     val folderIds = remember(folders) { folders.map { it.uuid } }
     fun selectedFolderId(): String? = (if (selectingRecipient) recipientFolderId else null)
         ?.takeIf { it in folderIds } ?: repositoryFolder.value?.uuid
-    val changeDetail: (Boolean) -> Unit = { visible ->
-        showMessengerDetail = visible
-        if (!visible) scope.launch { chatViewModel.updateSelectedChat(null) }
-    }
     val selectFolder by rememberUpdatedState<(Int) -> Unit> { index ->
         folders.getOrNull(index)?.let { folder ->
-            changeDetail(false)
+            chatViewModel.updateSelectedChat(null)
             if (selectingRecipient) recipientFolderId = folder.uuid
             else chatViewModel.updateCurrentlySelectedFolder(folder)
         }
@@ -376,7 +369,7 @@ internal fun MessengerCatalog(
                 value = searchQuery,
                 enabled = enabled,
                 onValueChange = {
-                    if (selectingRecipient) changeDetail(false) else showMessengerDetail = false
+                    chatViewModel.updateSelectedChat(null)
                     chatViewModel.onSearchQueryChange(it)
                 },
                 textStyle = TextStyle(
@@ -402,7 +395,7 @@ internal fun MessengerCatalog(
         }
         Spacer(modifier = Modifier.height(8.dp))
         if (folders.isNotEmpty()) FolderList(folders, folderPages, enabled)
-        ChatWithTopics(chatViewModel, navController, showDetail, changeDetail, folders, folderIds, folderPages,
+        ChatWithTopics(chatViewModel, navController, folders, folderIds, folderPages,
             enabled, onRecipientSelected)
     }
 }

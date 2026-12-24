@@ -132,6 +132,35 @@ class ChatTimestampRegressionTest {
         compose.onNodeWithText(midnightHeader).assertDoesNotExist()
     }
 
+    @Test fun sendingInOpenChatKeepsBubbleAndHistoryStillDuringConfirmation(): Unit = runBlocking {
+        showConversation(List(16) { message("row-$it", "2026-10-30T08:39:${10 + it}Z") })
+        val previous = compose.onNodeWithTag("chat-message-row-15")
+        previous.assertIsDisplayed()
+        compose.onNodeWithTag("message-composer-input").performTextInput("Hello")
+        compose.onNodeWithTag("message-composer-send").performClick()
+        compose.waitUntil(5_000) { sendRequests.isNotEmpty() }
+        val pending = requireNotNull(sendRequests.single().uuid)
+        fun bounds(id: String) = compose.onNodeWithTag("message-bubble-$id", useUnmergedTree = true)
+            .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val initial = bounds(pending)
+        val top = previous.fetchSemanticsNode().positionInRoot.y
+        compose.mainClock.autoAdvance = false
+        try {
+            releaseResponse.countDown()
+            compose.waitUntil(5_000) { account.repo.outbox.value.isEmpty() }
+            repeat(12) {
+                compose.mainClock.advanceTimeByFrame()
+                assertEquals("History moved in frame $it", top, previous.fetchSemanticsNode().positionInRoot.y, 1f)
+            }
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+        val confirmed = bounds(CONFIRMED)
+        assertEquals("The bubble shifted after confirmation", initial.left, confirmed.left, 1f)
+        assertEquals(initial.top, confirmed.top, 1f)
+        assertEquals(initial.bottom, confirmed.bottom, 1f)
+    }
+
     @Test fun sendingFromOffsetZoneRendersPendingAndConfirmedMessage(): Unit = runBlocking {
         TimeZone.setDefault(TimeZone.getTimeZone("GMT+03:00"))
         assertEquals("GMT+03:00", ZoneId.systemDefault().id)
