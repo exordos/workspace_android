@@ -44,6 +44,10 @@ them. Otherwise, fully muted chats and channels inactive for 180 days can be
 expanded below the list. Pins and the current conversation stay visible.
 A direct conversation stays visible regardless of age unless fully muted.
 Expand the topic preview to see more open topics and then completed topics.
+Returning from a conversation to a list uses a 180 ms fade. The selected
+chat’s topic panel returns in place without repeating its entrance animation.
+Swipe the panel right to dismiss it. A left swipe during dismissal brings the
+same topics back.
 
 The badge shows the active count, or the passive count in gray when there
 are no active messages. A muted channel can have exceptions for a topic's
@@ -53,8 +57,10 @@ Their backgrounds pulse gently until the server confirms the read. You can
 leave the conversation while confirmation is pending. The app retries after
 a connection failure. If the server refuses a read, its unread count returns.
 
-The Chat badge includes quiet messages and counts a chat in several folders
-only once. Folder totals and Inbox keep their active-message rules.
+The bottom Chat badge counts active unread messages in non-archived chats.
+A chat in several folders contributes only once. Quiet messages still have
+gray badges in the chat and topic lists. They do not increase the Chat badge,
+folder totals or Inbox count.
 The [push delivery rules](mobile-push.md) remain independent of list updates.
 
 ## Selecting message text

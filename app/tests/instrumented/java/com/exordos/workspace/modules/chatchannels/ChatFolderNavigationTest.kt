@@ -1,6 +1,7 @@
 package com.exordos.workspace.modules.chatchannels
 
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotDisplayed
@@ -20,7 +21,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.navigation.compose.rememberNavController
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.exordos.workspace.ChatNavigation
+import com.exordos.workspace.LocalBottomBarVisible
 import com.exordos.workspace.R
+import com.exordos.workspace.UserState
 import com.exordos.workspace.data.ChatSortMode
 import com.exordos.workspace.data.remote.dto.MessageResponse
 import com.exordos.workspace.data.remote.dto.MessageResponsePayload
@@ -91,6 +95,88 @@ class ChatFolderNavigationTest {
         repo.markVisibleRead("work-channel", "topic", setOf("read-now"))
         compose.waitUntil(5_000) { badges("4") }
         assertEquals(setOf("read-now"), runBlocking { repo.pendingReads.first() })
+    }
+
+    @Test fun quickReturnAndLeftSwipeKeepUnreadChatTopicsVisible() {
+        openChat(withNavigation = true)
+        runBlocking {
+            val stream = requireNotNull(account.repo.streamDao.findByUuid("work-channel"))
+            val topic = requireNotNull(account.repo.topicDao.findByUuid("topic"))
+            account.repo.updateStream(stream.copy(unreadCount = 1, activeUnreadCount = 1))
+            account.repo.updateTopic(topic.copy(unreadCount = 1, activeUnreadCount = 1))
+        }
+        compose.onNodeWithText("Work channel").performClick()
+        val topic = compose.onNodeWithTag("messenger-topic-topic")
+        val panel = compose.onNodeWithTag("messenger-topics-panel")
+        compose.waitUntil(5_000) { topic.isDisplayed() }
+        compose.mainClock.autoAdvance = false
+        try {
+            topic.performClick()
+            // Return before NavHost disposes the outgoing list.
+            compose.mainClock.advanceTimeBy(64)
+            compose.onNodeWithTag("conversation-back-action").performClick()
+            compose.mainClock.advanceTimeBy(80)
+            pages.performTouchInput { swipeLeft(durationMillis = 80) }
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+        panel.assertIsDisplayed()
+        topic.assertIsDisplayed()
+        compose.onNodeWithText("Work topic").assertIsDisplayed()
+    }
+
+    @Test fun returningFromConversationFinishesWithinAQuarterSecond() {
+        openChat(withNavigation = true)
+        compose.onNodeWithText("Work channel").performClick()
+        val topic = compose.onNodeWithTag("messenger-topic-topic")
+        val panel = compose.onNodeWithTag("messenger-topics-panel")
+        compose.waitUntil(5_000) { topic.isDisplayed() }
+        val openPosition = panel.fetchSemanticsNode().positionInRoot.x
+        topic.performClick()
+        val back = compose.onNodeWithTag("conversation-back-action")
+        back.assertIsDisplayed()
+        compose.mainClock.autoAdvance = false
+        try {
+            back.performClick()
+            // Let Room and the sidebar dispatcher publish between the 15 frames (240 ms).
+            repeat(15) {
+                compose.mainClock.advanceTimeByFrame()
+                compose.waitForIdle()
+            }
+            back.assertDoesNotExist()
+            topic.assertIsDisplayed()
+            assertEquals(openPosition, panel.fetchSemanticsNode().positionInRoot.x, 1f)
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+    }
+
+    @Test fun leftSwipeDuringPanelDismissalRestoresTheSameTopics() {
+        openChat()
+        compose.onNodeWithText("Work channel").performClick()
+        val panel = compose.onNodeWithTag("messenger-topics-panel")
+        val topic = compose.onNodeWithTag("messenger-topic-topic")
+        topic.assertIsDisplayed()
+        val start = panel.fetchSemanticsNode().positionInRoot.x
+        compose.mainClock.autoAdvance = false
+        try {
+            pages.performTouchInput {
+                swipeRight(startX = width * 0.24f, endX = width * 0.82f, durationMillis = 128)
+            }
+            compose.mainClock.advanceTimeByFrame()
+            val moving = panel.fetchSemanticsNode().positionInRoot.x
+            assertTrue(moving > start + 10f)
+            panel.assertIsDisplayed()
+            // Catch the moving panel before dismissal finishes.
+            pages.performTouchInput {
+                swipeLeft(startX = width * 0.96f, endX = width * 0.18f, durationMillis = 96)
+            }
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+        panel.assertIsDisplayed()
+        topic.assertIsDisplayed()
+        assertEquals(start, panel.fetchSemanticsNode().positionInRoot.x, 1f)
     }
 
     @Test fun topicRowsRespondToPreferenceChangesReadReceiptsAndCompletion() {
@@ -451,7 +537,12 @@ class ChatFolderNavigationTest {
         nodes.fetchSemanticsNodes().indices.any { nodes[it].isDisplayed() }
     }
 
-    private fun openChat(extraChannels: Int = 0, startWithCachedFolders: Boolean = false, includeSystemFolders: Boolean = false) {
+    private fun openChat(
+        extraChannels: Int = 0,
+        startWithCachedFolders: Boolean = false,
+        includeSystemFolders: Boolean = false,
+        withNavigation: Boolean = false,
+    ) {
         val emptyDate = if (startWithCachedFolders) date else "2026-01-02T00:00:00Z"
         val emptyFolder = """{"uuid":"empty","title":"Empty folder","unread_count":0,"system_type":"created",
              "created_at":"$emptyDate","folder_items":[]}"""
@@ -509,7 +600,13 @@ class ChatFolderNavigationTest {
             model = withContext(Dispatchers.Main) { ChatViewModel(account.api, account.user, account.events, null) {} }
         }
         compose.setContent {
-            WokspaceTheme { ChatScreen(model, rememberNavController()) }
+            WokspaceTheme {
+                if (withNavigation) {
+                    CompositionLocalProvider(LocalBottomBarVisible provides {}, UserState provides account.user) {
+                        ChatNavigation(account.api, account.events, null) {}
+                    }
+                } else ChatScreen(model, rememberNavController())
+            }
         }
         if (startWithCachedFolders) {
             compose.waitUntil(5_000) { compose.onNode(hasText("Everything") and isSelected()).isDisplayed() }

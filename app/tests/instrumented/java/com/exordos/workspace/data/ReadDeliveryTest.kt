@@ -74,7 +74,8 @@ class ReadDeliveryTest {
     }
 
     private suspend fun counts(total: Int, active: Int) {
-        assertEquals(total, repo.workspaceUnread.first())
+        assertEquals(active, repo.workspaceUnread.first())
+        assertEquals(total, repo.streams.first().single().unreadCount)
         assertEquals(total, repo.topics.first().single().unreadCount)
         assertEquals(active, repo.sidebarCatalog.first().streams.single().activeUnreadCount)
         assertEquals(active, repo.sidebarCatalog.first().topics.single().activeUnreadCount)
@@ -82,6 +83,15 @@ class ReadDeliveryTest {
         for (folder in listOf("all", "custom")) {
             assertEquals(active, repo.folderItems(folder).first().single().activeUnreadCount)
         }
+    }
+
+    @Test fun navigationBadgeCountsOnlyActiveMessagesOutsideTheArchive() = runBlocking {
+        open { LoopbackWorkspaceServer.Response("[]") }
+        val muted = stream.copy(uuid = "quiet", activeUnreadCount = 0, passiveUnreadCount = 5, notificationMode = "muted")
+        repo.setInitialStreams(listOf(stream, muted, stream.copy(uuid = "archived", isArchived = true)))
+        assertEquals(4, repo.workspaceUnread.first())
+        repo.updateStream(stream.copy(activeUnreadCount = 0, passiveUnreadCount = 5))
+        assertEquals(0, repo.workspaceUnread.first())
     }
 
     @Test fun verifiedStreamCountersSurviveLocalRenameAndKeyRotation() = runBlocking {
@@ -580,12 +590,12 @@ class ReadDeliveryTest {
         reopened.updateCurrentUser(owner)
         reopened.didReceiveMessageEvent(Json.encodeToString(message("one", true).copy(userUuid = "other")), "read")
         assertEquals(setOf("one"), reopened.pendingReads.first())
-        assertEquals(4, reopened.workspaceUnread.first())
+        assertEquals(3, reopened.workspaceUnread.first())
         reopened.networkRestored()
         gate.countDown()
         withTimeout(5_000) { reopened.pendingReads.first { it.isEmpty() } }
         assertTrue(requireNotNull(reopened.messageDao.findByUuid("one")).read)
-        assertEquals(4, reopened.workspaceUnread.first())
+        assertEquals(3, reopened.workspaceUnread.first())
     }
 
     @Test fun nextStreamEventRefreshesBothFoldersAfterTheQueueDrains() = runBlocking {
@@ -609,7 +619,7 @@ class ReadDeliveryTest {
         repo.didReceiveStreamEvent(Json.encodeToString(
             Stream("stream", 5, 4, 1, now, "Channel", false, 0, notificationMode = "mentions_only")
         ), "updated")
-        withTimeout(5_000) { repo.workspaceUnread.first { it == 5 } }
+        withTimeout(5_000) { repo.workspaceUnread.first { it == 4 } }
         counts(5, 4)
     }
 
@@ -683,6 +693,6 @@ class ReadDeliveryTest {
         withTimeout(5_000) { reopened.pendingReads.first { it.isEmpty() } }
         assertTrue(requireNotNull(reopened.messageDao.findByUuid("one")).read)
         assertEquals(1, posts.get())
-        assertEquals(4, reopened.workspaceUnread.first())
+        assertEquals(3, reopened.workspaceUnread.first())
     }
 }

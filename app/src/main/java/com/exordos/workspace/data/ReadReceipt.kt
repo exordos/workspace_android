@@ -137,4 +137,4 @@ internal fun folderCounts(
     }
 }
 
-internal fun List<StreamUIO>.workspaceUnread(): Int = sumOf { if (it.isArchived) 0 else it.unreadCount }
+internal fun List<StreamUIO>.workspaceUnread(): Int = sumOf { if (it.isArchived) 0 else it.activeUnreadCount }

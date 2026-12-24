@@ -76,8 +76,6 @@ private const val ALL_CHATS_FOLDER_UUID = "00000000-0000-0000-0000-000000000000"
 internal fun ChatWithTopics(
     chatViewModel: ChatViewModel,
     navController: NavHostController?,
-    showDetail: Boolean,
-    onShowDetailChange: (Boolean) -> Unit,
     folders: List<FolderUIO>,
     folderIds: List<String>,
     pages: FolderPageState,
@@ -108,8 +106,11 @@ internal fun ChatWithTopics(
                     chatViewModel.sidebar(repo, mode, folderId, searching)
                 }.collectAsStateWithLifecycle(emptyMap())
             }
+            // A restored selection is already open. Only a fresh tap should slide it in.
+            var animatePanel by remember(repo) { mutableStateOf(false) }
             val selectedChat = chats[selected?.uuid]
             val selectedStream = selectedChat?.stream
+            val showDetail = selectedChat != null
             val keys = remember(folderIds) { folderIds.ifEmpty { listOf(null) } }
             Box(
                 contentAlignment = Alignment.BottomStart,
@@ -136,26 +137,19 @@ internal fun ChatWithTopics(
                                     enabled = enabled,
                                     selectingRecipient = onRecipientSelected != null,
                                     onClick = {
-                                        scope.launch {
-                                            onShowDetailChange(true)
-                                            chatViewModel.updateSelectedChat(stream)
-                                        }
+                                        animatePanel = true
+                                        chatViewModel.updateSelectedChat(stream)
                                     },
                                 )
                             }
                         }
                     }
-                    ChatTopicsPanel(
-                        chatViewModel,
-                        navController,
-                        showDetail,
-                        onShowDetailChange,
-                        selectedStream,
-                        selectedChat?.topics.orEmpty(),
-                        searchQuery.isNotBlank(),
-                        enabled,
-                        onRecipientSelected
-                    )
+                    if (selectedChat != null) key(selectedChat.stream.uuid) {
+                        ChatTopicsPanel(
+                            chatViewModel, navController, selectedChat.stream, selectedChat.topics,
+                            animatePanel, searching, enabled, onRecipientSelected,
+                        )
+                    }
                 }
                 if (additionalQueryState == QueryState.Loading) {
                     AnimatedGif(
@@ -233,25 +227,23 @@ private enum class TopicExpansion { PREVIEW, OPEN, ALL }
 private fun ChatTopicsPanel(
     chatViewModel: ChatViewModel,
     navController: NavHostController?,
-    showDetail: Boolean,
-    onShowDetailChange: (Boolean) -> Unit,
-    selectedStream: StreamUIO?,
+    selectedStream: StreamUIO,
     topics: List<TopicUIO>,
+    animateOpen: Boolean,
     searching: Boolean,
     enabled: Boolean,
     onRecipientSelected: ((StreamUIO, String, String) -> Unit)?,
 ) {
-    val topicsQueryState by chatViewModel.topicsQueryState.collectAsStateWithLifecycle()
-    var expanded by remember(selectedStream?.uuid) { mutableStateOf(TopicExpansion.PREVIEW) }
+    var expanded by remember { mutableStateOf(TopicExpansion.PREVIEW) }
     val scope = rememberCoroutineScope()
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val density = LocalDensity.current
         val openOffsetPx = with(density) { 60.dp.toPx() }
         val closedOffsetPx = with(density) { maxWidth.toPx() } + 20
-        val offsetX = remember { Animatable(closedOffsetPx) }
-        LaunchedEffect(showDetail, openOffsetPx, closedOffsetPx) {
+        val offsetX = remember { Animatable(if (animateOpen) closedOffsetPx else openOffsetPx) }
+        LaunchedEffect(openOffsetPx, closedOffsetPx) {
             offsetX.animateTo(
-                if (showDetail) openOffsetPx else closedOffsetPx,
+                openOffsetPx,
                 spring(dampingRatio = 0.9f, stiffness = 400f),
             )
         }
@@ -269,12 +261,12 @@ private fun ChatTopicsPanel(
                             scope.launch {
                                 val shouldOpen =
                                     offsetX.value < (openOffsetPx + closedOffsetPx) / 2f
-                                onShowDetailChange(shouldOpen)
-                                offsetX.animateTo(
-                                    if (shouldOpen) openOffsetPx else closedOffsetPx
-                                )
+                                // A new drag cancels the animation. Keep the topics until dismissal finishes.
+                                offsetX.animateTo(if (shouldOpen) openOffsetPx else closedOffsetPx)
+                                if (!shouldOpen) chatViewModel.updateSelectedChat(null)
                             }
                         },
+                        onDragCancel = { scope.launch { offsetX.animateTo(openOffsetPx) } },
                         onHorizontalDrag = { _, dragAmount ->
                             scope.launch {
                                 offsetX.snapTo(
@@ -291,97 +283,74 @@ private fun ChatTopicsPanel(
                     thickness = 1.dp,
                     color = LocalWorkspaceColorsPalette.current.divider
                 )
-                when (topicsQueryState) {
-                    QueryState.Loading -> {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    if (topics.isEmpty()) {
                         Box(
-                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("Список тем пуст")
+                        }
+                    } else {
+                        LazyColumn(
+                            verticalArrangement = Arrangement.spacedBy(0.dp),
                             modifier = Modifier
-                                .fillMaxSize()
+                                .fillMaxWidth()
+                                .weight(1f)
                         ) {
-                            AnimatedGif(Modifier.size(80.dp))
-                        }
-                    }
-
-                    is QueryState.Error -> {
-                        FullScreenError {
-
-                        }
-                    }
-
-                    QueryState.Success -> {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            if (selectedStream != null) {
-                                if (topics.isEmpty()) {
-                                    Box(
-                                        modifier = Modifier.fillMaxSize(),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text("Список тем пуст")
-                                    }
-                                } else {
-                                    LazyColumn(
-                                        verticalArrangement = Arrangement.spacedBy(0.dp),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .weight(1f)
-                                    ) {
-                                        val stage = if (onRecipientSelected != null || searching) TopicExpansion.ALL else expanded
-                                        val visible = when (stage) {
-                                            TopicExpansion.PREVIEW -> topics.take(3)
-                                            TopicExpansion.OPEN -> topics.takeWhile { !it.isDone }
-                                            TopicExpansion.ALL -> topics
-                                        }
-                                        items(visible, key = { it.uuid }) { item ->
-                                            ChatTopic(
-                                                chatViewModel,
-                                                item,
-                                                selectedStream,
-                                                navController,
-                                                enabled = enabled && (onRecipientSelected == null || parseCanonicalUuid(item.uuid) != null),
-                                                onRecipientSelected = onRecipientSelected?.let { select ->
-                                                    { select(selectedStream, item.uuid, item.name) }
-                                                },
-                                            )
-                                        }
-                                        if (visible.size < topics.size) {
-                                            val next = if (topics[visible.size].isDone) TopicExpansion.ALL else TopicExpansion.OPEN
-                                            item {
-                                                TextButton(onClick = { expanded = next }) {
-                                                    Text(stringResource(if (next == TopicExpansion.ALL) R.string.chat_done_topics else R.string.chat_more_topics))
-                                                }
-                                            }
-                                        } else if (stage != TopicExpansion.PREVIEW && topics.size > 3 && !searching && onRecipientSelected == null) {
-                                            item {
-                                                TextButton(onClick = { expanded = TopicExpansion.PREVIEW }) {
-                                                    Text(stringResource(R.string.chat_show_less))
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
+                            val stage = if (onRecipientSelected != null || searching) TopicExpansion.ALL else expanded
+                            val visible = when (stage) {
+                                TopicExpansion.PREVIEW -> topics.take(3)
+                                TopicExpansion.OPEN -> topics.takeWhile { !it.isDone }
+                                TopicExpansion.ALL -> topics
                             }
-                            if (onRecipientSelected == null) CompositionLocalProvider(LocalRippleConfiguration provides null) {
-                                TextButton(
-                                    onClick = {
-                                        chatViewModel.onCreateTopicButtonTap()
+                            items(visible, key = { it.uuid }) { item ->
+                                ChatTopic(
+                                    chatViewModel,
+                                    item,
+                                    selectedStream,
+                                    navController,
+                                    enabled = enabled && (onRecipientSelected == null || parseCanonicalUuid(item.uuid) != null),
+                                    onRecipientSelected = onRecipientSelected?.let { select ->
+                                        { select(selectedStream, item.uuid, item.name) }
                                     },
-                                    colors = ButtonDefaults.textButtonColors(
-                                        containerColor = Color.Transparent,
-                                        contentColor = LocalWorkspaceColorsPalette.current.primary,
-                                    )
-                                ) {
-                                    Text(
-                                        "+ Новая тема",
-                                        fontSize = 14.sp,
-                                        fontFamily = InterFontFamily,
-                                    )
+                                )
+                            }
+                            if (visible.size < topics.size) {
+                                val next = if (topics[visible.size].isDone) TopicExpansion.ALL else TopicExpansion.OPEN
+                                item {
+                                    TextButton(onClick = { expanded = next }) {
+                                        Text(stringResource(if (next == TopicExpansion.ALL) R.string.chat_done_topics else R.string.chat_more_topics))
+                                    }
+                                }
+                            } else if (stage != TopicExpansion.PREVIEW && topics.size > 3 && !searching && onRecipientSelected == null) {
+                                item {
+                                    TextButton(onClick = { expanded = TopicExpansion.PREVIEW }) {
+                                        Text(stringResource(R.string.chat_show_less))
+                                    }
                                 }
                             }
                         }
                     }
-                    else -> {}
+                    if (onRecipientSelected == null) CompositionLocalProvider(LocalRippleConfiguration provides null) {
+                        TextButton(
+                            onClick = {
+                                chatViewModel.onCreateTopicButtonTap()
+                            },
+                            colors = ButtonDefaults.textButtonColors(
+                                containerColor = Color.Transparent,
+                                contentColor = LocalWorkspaceColorsPalette.current.primary,
+                            )
+                        ) {
+                            Text(
+                                "+ Новая тема",
+                                fontSize = 14.sp,
+                                fontFamily = InterFontFamily,
+                            )
+                        }
+                    }
                 }
             }
         }
