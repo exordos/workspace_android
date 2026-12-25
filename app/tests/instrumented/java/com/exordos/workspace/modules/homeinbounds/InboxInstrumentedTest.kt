@@ -45,6 +45,7 @@ import com.exordos.workspace.modules.chatdialog.ChatDialogViewModel
 import com.exordos.workspace.modules.chatchannels.ChatTopic
 import com.exordos.workspace.modules.chatchannels.ChatViewModel
 import com.exordos.workspace.ui.theme.WokspaceTheme
+import java.time.Instant
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -225,6 +226,26 @@ class InboxInstrumentedTest {
         waitForTag("inbox-topic-other")
         assertEquals(2, topicRequests.get())
         compose.onNodeWithTag("inbox-retry-topics").assertDoesNotExist()
+    }
+
+    @Test fun refreshingAnOverlappingHeadKeepsTheOldestCachedUnread(): Unit = runBlocking {
+        val history = (0 until 120).map { index ->
+            val timestamp = Instant.parse("2026-10-16T10:00:00Z").plusSeconds(index.toLong()).toString()
+            message(index, false).copy(createdAt = timestamp, updatedAt = timestamp, read = index !in setOf(0, 119))
+        }
+        val channel = stream().copy(activeUnreadCount = 1, unreadCount = 1)
+        val oldTopic = topic().copy(activeUnreadCount = 1, unreadCount = 1)
+        topics = listOf(oldTopic)
+        messages = history.slice(19..118).asReversed()
+        setup(listOf(channel), cachedTopics = topics)
+        account.repo.loadConversationPage(streamId, topicId)
+        messages = history.take(19).asReversed()
+        account.repo.loadConversationPage(streamId, topicId, history[19].uuid)
+        assertTrue(account.repo.historyWindow(streamId, topicId).endReached)
+        messages = history.takeLast(100).asReversed()
+        val updated = oldTopic.copy(activeUnreadCount = 2, unreadCount = 2, lastMessageUuid = history.last().uuid)
+        val destination = inbox.unreadDestination(channel.toUio(), updated.toUio())
+        assertEquals(history.first().uuid, destination?.firstUnreadMessageUuid)
     }
 
     @Test fun matchingCachedCountersRenderAndNavigateOfflineWithoutCatalogRequests() {

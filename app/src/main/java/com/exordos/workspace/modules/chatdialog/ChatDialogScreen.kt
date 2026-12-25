@@ -100,6 +100,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import com.exordos.workspace.data.WorkspaceDateTime
 import com.exordos.workspace.data.push.WorkspacePushNotifications
@@ -275,41 +276,45 @@ fun ChatDialogScreen(
         }
     }
     val openingUnread = viewModel.firstUnreadMessageUuid != null
-    // A cached target is already safe to show. Wait for backfill only while it is missing.
-    val waitingForUnread = openingUnread && (isLoading || historyQueryState is QueryState.Error) &&
-        messages.orEmpty().none { it.uuid == viewModel.firstUnreadMessageUuid }
-    LaunchedEffect(messages?.size, messages?.lastOrNull()?.uuid, waitingForUnread) {
-        if (waitingForUnread) return@LaunchedEffect
-        if (!messages.isNullOrEmpty() && (!hasDoneInitialScroll || viewModel.shouldScrollToBottom)) {
-            val index = if (!hasDoneInitialScroll) viewModel.initialMessageIndex(messages) else messages.lastIndex
-            listState.scrollToItem(index)
-            if (openingUnread && !hasDoneInitialScroll) {
-                if (index == messages.lastIndex) viewModel.enableAutoScroll()
-                else viewModel.disableAutoScroll()
+    // Keep painting Room rows during refresh. A short cached list fitting the screen
+    // does not mean the user has reached the end of the server history.
+    val historyReady = historyQueryState == QueryState.Success
+    LaunchedEffect(messages?.size, messages?.lastOrNull()?.uuid, historyReady) {
+        if (messages.isNullOrEmpty()) return@LaunchedEffect
+        if (!hasDoneInitialScroll) {
+            val index = viewModel.initialMessageIndex(messages)
+            // Show the cache at its own unread position (or the tail of a read chat).
+            // A missing explicit target still needs backfill. Neither provisional state
+            // may enable receipts or automatic following.
+            if (!historyReady && openingUnread && messages[index].uuid != viewModel.firstUnreadMessageUuid) {
+                return@LaunchedEffect
             }
-            if (openingUnread && !hasDoneInitialScroll) withFrameNanos { }
+            listState.scrollToItem(index)
+            if (!historyReady) return@LaunchedEffect
+            withFrameNanos { }
             hasDoneInitialScroll = true
+        } else if (viewModel.shouldScrollToBottom && !viewModel.hasNewerMessages) {
+            listState.scrollToItem(messages.lastIndex)
         }
     }
 
     LaunchedEffect(listState, hasDoneInitialScroll, notificationLifecycle) {
-        if (notificationLifecycle != Lifecycle.State.RESUMED || !hasDoneInitialScroll) {
-            if (pushEnabled) withContext(Dispatchers.IO) { WorkspacePushNotifications(notificationContext).visibility(notificationOwner, viewModel.repo.serverId, emptySet()) }
-            return@LaunchedEffect
-        }
+        if (notificationLifecycle != Lifecycle.State.RESUMED || !hasDoneInitialScroll) return@LaunchedEffect
         snapshotFlow {
             listState.isScrollInProgress to !listState.canScrollForward
         }
             .distinctUntilChanged()
             .collect { (isScrolling, isAtBottom) ->
                 when {
+                    viewModel.hasNewerMessages -> viewModel.disableAutoScroll()
                     isAtBottom -> viewModel.enableAutoScroll()
                     isScrolling -> viewModel.disableAutoScroll()
                 }
             }
     }
 
-    LaunchedEffect(listState, viewModel) {
+    LaunchedEffect(listState, viewModel, hasDoneInitialScroll) {
+        if (!hasDoneInitialScroll) return@LaunchedEffect
         snapshotFlow {
             // An attachment can enter and leave composition as it acquires its final
             // size. Only a measured list that can still advance needs correction.
@@ -352,31 +357,47 @@ fun ChatDialogScreen(
         }
     }
 
+    // A visible cached message suppresses its notification even while history is
+    // loading or offline. Only receipts and bottom following need the final position.
+    LaunchedEffect(listState, notificationOwner, pushEnabled) {
+        if (!pushEnabled) return@LaunchedEffect
+        snapshotFlow {
+            if (notificationLifecycle != Lifecycle.State.RESUMED) return@snapshotFlow emptySet<String>()
+            val layout = listState.layoutInfo
+            layout.visibleItemsInfo.mapNotNull { info ->
+                if (info.size > 0 && info.offset < layout.viewportEndOffset &&
+                    info.offset + info.size > layout.viewportStartOffset) info.key as? String else null
+            }.toSet()
+        }.collect { visible ->
+            withContext(Dispatchers.IO) {
+                WorkspacePushNotifications(notificationContext).visibleMessages(notificationOwner, viewModel.repo.serverId,
+                    viewModel.userViewModel.selectedServer.value?.projectUuid, viewModel.repo.currentUser.value?.uuid, visible)
+            }
+        }
+    }
+
     // A locked bubble can become readable without any layout change.
     val unreadRows by rememberUpdatedState(remember(messages) {
         messages.orEmpty().filter { !it.isOwn && !it.read && it.payload.kind != "e2ee" }.mapTo(hashSetOf()) { it.uuid }
     })
     LaunchedEffect(listState, hasDoneInitialScroll, notificationLifecycle, readAttempts) {
-        if (notificationLifecycle != Lifecycle.State.RESUMED || !hasDoneInitialScroll) {
-            if (pushEnabled) withContext(Dispatchers.IO) { WorkspacePushNotifications(notificationContext).visibility(notificationOwner, viewModel.repo.serverId, emptySet()) }
-            return@LaunchedEffect
-        }
+        if (notificationLifecycle != Lifecycle.State.RESUMED || !hasDoneInitialScroll) return@LaunchedEffect
         val attempts = readAttempts
-        fun visibleKeys(): Set<String> {
+        fun readCandidates(): Set<String> {
             val layout = listState.layoutInfo
             return layout.visibleItemsInfo.mapNotNull { info ->
-                if (info.size > 0 && info.offset < layout.viewportEndOffset &&
-                    info.offset + info.size > layout.viewportStartOffset) info.key as? String else null
-            }.toSet()
+                // A message taller than the viewport qualifies when its end comes into view.
+                val bottom = info.offset + info.size
+                if (info.size > 0 && bottom > layout.viewportStartOffset &&
+                    bottom <= layout.viewportEndOffset - layout.afterContentPadding) info.key as? String else null
+            }.intersect(unreadRows)
         }
-        snapshotFlow { Triple(visibleKeys(), listState.isScrollInProgress, unreadRows) }.collect { (visible, scrolling, unread) ->
-            if (pushEnabled) withContext(Dispatchers.IO) {
-                WorkspacePushNotifications(notificationContext).visibleMessages(notificationOwner, viewModel.repo.serverId,
-                    viewModel.userViewModel.selectedServer.value?.projectUuid, viewModel.repo.currentUser.value?.uuid, visible)
-            }
-            if (scrolling) return@collect
-            withFrameNanos { }
-            val settled = attempts.settled(visible.intersect(unread), visibleKeys().intersect(unreadRows), listState.isScrollInProgress)
+        snapshotFlow { readCandidates() to listState.isScrollInProgress }.collect { (candidates, scrolling) ->
+            if (candidates.isEmpty()) return@collect
+            // Slow scrolling can reveal several screens without an idle frame. Ignore
+            // rows that only flash by during a fling.
+            if (scrolling) delay(200) else withFrameNanos { }
+            val settled = attempts.settled(candidates, readCandidates())
             if (settled.isNotEmpty()) viewModel.onMessagesVisible(settled)
         }
     }
@@ -389,14 +410,14 @@ fun ChatDialogScreen(
             snapshotFlow { listState.isScrollInProgress }.first { it }
         }
         snapshotFlow {
-            listState.firstVisibleItemIndex to listState.layoutInfo.totalItemsCount
+            val layout = listState.layoutInfo
+            Triple(listState.firstVisibleItemIndex, layout.visibleItemsInfo.lastOrNull()?.index, layout.totalItemsCount)
         }
             .distinctUntilChanged()
-            .collect { (firstVisible, total) ->
-                val nearTop = firstVisible <= 2
-                if (nearTop && total > 0 && !isLoading) {
-                    viewModel.loadNextMessages(messages?.firstOrNull())
-                }
+            .collect { (firstVisible, lastVisible, total) ->
+                if (total == 0 || lastVisible == null) return@collect
+                if (firstVisible <= 2) viewModel.loadNextMessages(messages?.firstOrNull())
+                if (lastVisible >= total - 3 && viewModel.hasNewerMessages) viewModel.loadNewerMessages()
             }
     }
 

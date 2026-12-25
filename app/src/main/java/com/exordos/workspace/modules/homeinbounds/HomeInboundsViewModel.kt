@@ -14,6 +14,7 @@ import com.exordos.workspace.data.WorkspaceDateTime
 import com.exordos.workspace.HomeFlow
 import com.exordos.workspace.data.EventsRepository
 import com.exordos.workspace.data.EventsRepositoryStore
+import com.exordos.workspace.data.HistoryPage
 import com.exordos.workspace.data.remote.ApiResult
 import com.exordos.workspace.data.remote.WorkspaceAPIClient
 import com.exordos.workspace.data.uio.MessageUIO
@@ -36,7 +37,7 @@ internal val TopicUIO.hasInboxUnread: Boolean
 
 internal fun firstInboxUnread(messages: List<MessageUIO>, stream: StreamUIO, topic: TopicUIO): MessageUIO? =
     messages.asSequence().filter {
-        it.streamUuid == stream.uuid && it.topicUuid == topic.uuid &&
+        !it.isOwn && it.streamUuid == stream.uuid && it.topicUuid == topic.uuid &&
             it.isActiveUnread(stream.notificationMode, topic.notificationMode)
     }.minWithOrNull(compareBy<MessageUIO> { WorkspaceDateTime.parse(it.createdAt) }.thenBy { it.uuid })
 
@@ -184,19 +185,30 @@ class HomeInboundsViewModel(
         val pending = eventsRepository.pendingReads.first()
         val cached = eventsRepository.conversationHistory(stream.uuid, topic.uuid).first()
         val active = cached.filter { it.uuid !in pending && !it.isOwn && it.isActiveUnread(stream.notificationMode, topic.notificationMode) }
-        // A truncated tail cannot identify the first unread. Keep the existing backfill for that case.
+        // Only a complete active range can replace a server lookup.
         if (active.isNotEmpty() && active.size == topic.activeUnreadCount &&
             (topic.lastMessageUuid == null || cached.any { it.uuid == topic.lastMessageUuid }) &&
             !eventsRepository.isConversationStale(stream.uuid, topic.uuid)) {
             return HomeFlow.ChatDialog(stream.name, stream.uuid, topic.name, topic.uuid, stream.isPrivate, null,
                 firstInboxUnread(active, stream, topic)?.uuid)
         }
-        val messages = when (val response = eventsRepository.loadConversationPage(stream.uuid, topic.uuid)) {
-            is ApiResult.Success -> response.value
-            is ApiResult.Error -> return null
+        if (eventsRepository.loadConversationPage(stream.uuid, topic.uuid) is ApiResult.Error) return null
+        val window = eventsRepository.historyWindow(stream.uuid, topic.uuid)
+        val candidates = if (window.endReached && window.upperBound == null) {
+            // A refreshed head can overlap a fully paged cache. Earlier unread rows
+            // belong to the complete range even when they are outside that response.
+            eventsRepository.conversationHistory(stream.uuid, topic.uuid).first()
+        } else {
+            val mentionsOnly = topic.notificationMode == "unmute" ||
+                (topic.notificationMode == "default" && stream.notificationMode == "mentions_only")
+            val page = if (mentionsOnly) HistoryPage.FIRST_MENTION else HistoryPage.FIRST_UNREAD
+            when (val result = eventsRepository.loadConversationPage(stream.uuid, topic.uuid, page = page)) {
+                is ApiResult.Success -> result.value
+                is ApiResult.Error -> return null
+            }
         }
         val refreshedPending = eventsRepository.pendingReads.first()
-        val first = firstInboxUnread(messages.filterNot { it.uuid in refreshedPending }, stream, topic)
+        val first = firstInboxUnread(candidates.filterNot { it.uuid in refreshedPending }, stream, topic)
         return HomeFlow.ChatDialog(stream.name, stream.uuid, topic.name,
             topic.uuid, stream.isPrivate, null, first?.uuid)
     }
