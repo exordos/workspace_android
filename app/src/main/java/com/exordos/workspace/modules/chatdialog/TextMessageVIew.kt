@@ -7,11 +7,14 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.MediaStore
 import android.webkit.MimeTypeMap
+import android.widget.TextView
 import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -36,6 +39,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawOutline
@@ -51,7 +55,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -84,6 +91,7 @@ import com.exordos.workspace.data.uio.MessageUIO
 import com.exordos.workspace.data.uio.QuotedMessagePart
 import com.exordos.workspace.ui.Avatar
 import com.exordos.workspace.ui.EnhancedMarkdown
+import com.exordos.workspace.ui.LocalMessageTextTap
 import com.exordos.workspace.ui.ReferenceMessageBase
 import com.exordos.workspace.ui.theme.InterFontFamily
 import com.exordos.workspace.ui.theme.LocalWorkspaceColorsPalette
@@ -129,6 +137,18 @@ fun TextMessageView(
     val outgoing by viewModel.repo.outbox.collectAsStateWithLifecycle()
     val pending = outgoing.firstOrNull { it.id == item.uuid }
     var menuExpanded by remember(item.uuid) { mutableStateOf(false) }
+    val openMenu = { menuExpanded = true }
+    val root = LocalView.current
+    var dismissingSelection by remember(item.uuid) { mutableStateOf(false) }
+    val onMessageTap: () -> Unit = {
+        if (dismissingSelection) {
+            // Taps on Compose padding don't reach the selectable TextView.
+            (root.findFocus() as? TextView)?.clearFocus()
+            dismissingSelection = false
+        } else {
+            openMenu()
+        }
+    }
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -216,9 +236,15 @@ fun TextMessageView(
                                 shape = bubbleShape
                             )
                             .readHighlight(awaitingRead, bubbleShape)
-                            .then(if (lockedPresentation == null) Modifier.combinedClickable(
-                                onClick = {},
-                                onLongClick = { menuExpanded = true },
+                            .then(if (lockedPresentation == null) Modifier.pointerInput(root) {
+                                // Android clears the selection before its TextView receives the down event.
+                                awaitEachGesture {
+                                    awaitFirstDown(pass = PointerEventPass.Initial)
+                                    dismissingSelection = (root.findFocus() as? TextView)?.hasSelection() == true
+                                }
+                            }.combinedClickable(
+                                onClick = onMessageTap,
+                                onLongClick = openMenu,
                             ) else Modifier)
                             .padding(10.dp)
                     ) {
@@ -262,7 +288,7 @@ fun TextMessageView(
                                                         contentDescription = null,
                                                         modifier = Modifier.combinedClickable(
                                                             onClick = { showFullscreen = true },
-                                                            onLongClick = { menuExpanded = true },
+                                                            onLongClick = openMenu,
                                                         ),
                                                     )
                                                     if (showFullscreen) {
@@ -337,7 +363,10 @@ fun TextMessageView(
                     LockedEncryptedMessageActions(item.uuid, messageKeyRequestPending(lockedPresentation.keyUuid, state),
                         onRequestKey = { viewModel.requestEncryptionKeyForMessage(item) }) { bubbleContent() }
                 } else {
-                    bubbleContent()
+                    CompositionLocalProvider(
+                        LocalMessageTextTap provides onMessageTap,
+                        content = bubbleContent,
+                    )
                     MessageDeletionControls(
                         messageUuid = item.uuid,
                         canDelete = viewModel.canDeleteMessage(item),

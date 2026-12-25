@@ -63,7 +63,12 @@ gray badges in the chat and topic lists. They do not increase the Chat badge,
 folder totals or Inbox count.
 The [push delivery rules](mobile-push.md) remain independent of list updates.
 
-## Selecting message text
+## Message actions and text selection
+
+Tap the message text, a quote, or the bubble around an attachment to open
+the message menu. Tap **👍** in the top row to like the message. Tapping
+a link, image or file still opens the link, previews the image or downloads
+the file. Swipe left to reply.
 
 Long-press a word in a message body to select text, adjust the native Android
 selection handles, then choose **Copy**. The clipboard receives the selected
@@ -72,9 +77,8 @@ The same behavior is available in rendered quotes and decrypted message bodies.
 Each rendered text block has its own selection; attachments and locked encrypted
 placeholders do not expose selectable plaintext.
 
-Links still open with a tap. Long-press the bubble's author or timestamp area to
-open message actions such as reply, edit, forward, delete or message selection.
-Message selection continues to intercept body taps for selecting whole messages.
+Long-pressing the author or timestamp still opens the same menu. In message
+selection mode, tapping a bubble selects or deselects the whole message.
 
 ## Encrypted chats
 

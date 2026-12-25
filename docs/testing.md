@@ -41,7 +41,7 @@ This map describes covered contracts; it does not establish full line coverage.
 | Delayed receipt, text and call link backgrounds, folder totals, overlapping reads, delayed counts across renames and message deletion, stale catalog, notification changes, refusal and restart | `ChatHistoryLoadingUiTest`, `ReadDeliveryTest`, `ChatFolderNavigationTest` |
 | Active unread, topic overrides, first unread message, folders | `InboxUnreadTest`, `InboxInstrumentedTest`, `NotificationIndicatorRepositoryTest` |
 | Markdown, URNs, links, snapshots, bounded quotes | `UrnParserTest`, `MarkdownAttachmentUrnParsingTest`, `ForwardedQuoteParsingTest`, `MessageQuote*Test`, `ChatHistoryPresentationTest` |
-| Native text selection and clipboard contents for incoming/own formatted messages and quotes, link taps and whole-message selection | `MessageTextSelectionUiTest` |
+| Single taps on message text, quotes and bubble padding, quick like request for the tapped message, link navigation, native text selection and copying, whole-message selection and swipe to reply | `MessageTextSelectionUiTest` |
 | Sending/forwarding/deletion/selection, partial failures | `MessageDeletion*Test`, `DeleteMessage*Test`, `MessageSelection*Test`, `MessageForwardingTest`, `Forward*Test`, `EncryptedMessageForwardingTest` |
 | Uncertain-forward cancel/reopen/Back cycles, verification and explicit abandon, dialog-window focus | `ForwardMessagesUiTest` |
 | External sharing, grants, attachments, safe filenames | `ExternalMessageShareTest`, `ExternalShareGrantTest`, `AttachmentFileNameTest`, `WorkspaceFileUploadTest` |

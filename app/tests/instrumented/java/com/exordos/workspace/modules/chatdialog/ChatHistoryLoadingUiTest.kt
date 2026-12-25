@@ -8,6 +8,7 @@ import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -93,11 +94,12 @@ class ChatHistoryLoadingUiTest {
         delay(400)
         assertEquals(0, downloads.get())
         repeat(2) { attempt ->
-            compose.onNodeWithText("report.pdf").performClick()
+            compose.onNodeWithText("report.pdf").performTouchInput { click() }
             compose.waitUntil(5_000) {
                 downloads.get() == attempt + 1 &&
                     runCatching { compose.onNodeWithText("report.pdf").assertIsEnabled() }.isSuccess
             }
+            compose.onNodeWithText("👍").assertDoesNotExist()
         }
     }
 
