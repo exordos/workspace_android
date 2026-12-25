@@ -125,7 +125,23 @@ class ChatFolderNavigationTest {
         compose.onNodeWithText("Work topic").assertIsDisplayed()
     }
 
-    @Test fun returningFromConversationFinishesWithinAQuarterSecond() {
+    @Test fun openingConversationReleasesTheListWithin150Ms() {
+        openChat(withNavigation = true)
+        compose.onNodeWithText("Work channel").performClick()
+        val topic = compose.onNodeWithTag("messenger-topic-topic")
+        compose.waitUntil(5_000) { topic.isDisplayed() }
+        compose.mainClock.autoAdvance = false
+        try {
+            topic.performClick()
+            advanceChatTransition()
+            compose.onNodeWithTag("conversation-back-action").assertIsDisplayed()
+            pages.assertDoesNotExist()
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+    }
+
+    @Test fun returningFromConversationRestoresTopicsWithin150Ms() {
         openChat(withNavigation = true)
         compose.onNodeWithText("Work channel").performClick()
         val topic = compose.onNodeWithTag("messenger-topic-topic")
@@ -138,16 +154,20 @@ class ChatFolderNavigationTest {
         compose.mainClock.autoAdvance = false
         try {
             back.performClick()
-            // Let Room and the sidebar dispatcher publish between the 15 frames (240 ms).
-            repeat(15) {
-                compose.mainClock.advanceTimeByFrame()
-                compose.waitForIdle()
-            }
+            advanceChatTransition()
             back.assertDoesNotExist()
             topic.assertIsDisplayed()
             assertEquals(openPosition, panel.fetchSemanticsNode().positionInRoot.x, 1f)
         } finally {
             compose.mainClock.autoAdvance = true
+        }
+    }
+
+    private fun advanceChatTransition() {
+        // Nine 16 ms frames include navigation setup and disposal of the outgoing screen.
+        repeat(9) {
+            compose.mainClock.advanceTimeByFrame()
+            compose.waitForIdle()
         }
     }
 

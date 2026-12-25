@@ -621,13 +621,14 @@ private fun DestinationIcon(
     }
 }
 
-private const val CHAT_RETURN_MS = 180
+private val chatListFade = tween<Float>(durationMillis = 80)
+private val homeReturnFade = tween<Float>(durationMillis = 180)
 
-// Both halves of a pop must finish together. Keep the default for other destinations.
+// Both sides of the transition must finish together. Keep the default for unrelated routes.
 private val returnFromChat: AnimatedContentTransitionScope<NavBackStackEntry>.() -> EnterTransition? = {
     val from = initialState.destination
     if (from.hasRoute<ChatFlow.ChatDialog>() || from.hasRoute<HomeFlow.ChatDialog>()) {
-        fadeIn(tween(CHAT_RETURN_MS))
+        fadeIn(if (targetState.destination.hasRoute<ChatFlow.ChatList>()) chatListFade else homeReturnFade)
     } else null
 }
 
@@ -660,7 +661,7 @@ fun HomeNavigation(
             val homeMentionsViewModel: HomeMentionsViewModel = viewModel(factory = homeMentionsViewModelFactory)
             HomeMentionsScreen(homeMentionsViewModel, navController)
         }
-        composable<HomeFlow.ChatDialog>(popExitTransition = { fadeOut(tween(CHAT_RETURN_MS)) }) {
+        composable<HomeFlow.ChatDialog>(popExitTransition = { fadeOut(homeReturnFade) }) {
             val args = it.toRoute<HomeFlow.ChatDialog>()
             ConversationDestination(
                 ChatFlow.ChatDialog(args.title, args.chatId, args.topicName, args.topicUuid,
@@ -714,7 +715,12 @@ fun ChatNavigation(
         onDeepLinkHandled()
     }
     NavHost(navController = navController, startDestination = ChatFlow.ChatList) {
-        composable<ChatFlow.ChatList>(popEnterTransition = returnFromChat) {
+        composable<ChatFlow.ChatList>(
+            exitTransition = {
+                if (targetState.destination.hasRoute<ChatFlow.ChatDialog>()) fadeOut(chatListFade) else null
+            },
+            popEnterTransition = returnFromChat,
+        ) {
             ChatScreen(chatViewModel, navController)
         }
         conversationDestinations(navController, workspaceApiClient, eventsRepositoryStore, user)
@@ -751,8 +757,11 @@ internal fun NavGraphBuilder.conversationDestinations(
     user: UserViewModel,
 ) {
     composable<ChatFlow.ChatDialog>(
+        enterTransition = {
+            if (initialState.destination.hasRoute<ChatFlow.ChatList>()) fadeIn(chatListFade) else null
+        },
         popExitTransition = {
-            if (targetState.destination.hasRoute<ChatFlow.ChatList>()) fadeOut(tween(CHAT_RETURN_MS)) else null
+            if (targetState.destination.hasRoute<ChatFlow.ChatList>()) fadeOut(chatListFade) else null
         },
     ) {
         ConversationDestination(it.toRoute(), navController, workspaceApiClient, eventsRepositoryStore, user)
