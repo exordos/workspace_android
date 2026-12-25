@@ -2,11 +2,18 @@ package com.exordos.workspace.ui
 
 import android.content.Intent
 import android.net.Uri
+import android.text.Spanned
+import android.text.style.ClickableSpan
+import android.view.GestureDetector
+import android.view.MotionEvent
+import android.widget.TextView
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
@@ -21,6 +28,34 @@ import com.exordos.workspace.ChatFlow
 import com.exordos.workspace.modules.chatdialog.ChatDialogViewModel
 import com.exordos.workspace.ui.theme.InterFontFamily
 import com.exordos.workspace.ui.theme.LocalWorkspaceColorsPalette
+
+/** Includes nested quotes, but only inside the message that owns the menu. */
+internal val LocalMessageTextTap = staticCompositionLocalOf<(() -> Unit)?> { null }
+
+@Composable
+private fun messageTapListener(): ((TextView) -> Unit)? {
+    val onTap = rememberUpdatedState(LocalMessageTextTap.current ?: return null)
+    return { view ->
+        // Selectable Markdown handles touches before the surrounding Compose bubble.
+        // Observe taps without consuming the native link and text selection gestures.
+        val detector = GestureDetector(view.context, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onSingleTapUp(event: MotionEvent): Boolean {
+                if (view.hasSelection()) return false
+                val offset = view.getOffsetForPosition(event.x, event.y)
+                val text = view.text as? Spanned
+                if (text != null && offset >= 0 && text.getSpans(offset, offset, ClickableSpan::class.java).isNotEmpty()) {
+                    return false
+                }
+                onTap.value()
+                return true
+            }
+        })
+        view.setOnTouchListener { _, event ->
+            detector.onTouchEvent(event)
+            false
+        }
+    }
+}
 
 @Composable
 fun EnhancedMarkdown(
@@ -47,6 +82,7 @@ fun EnhancedMarkdown(
         MarkdownText(
             markdown = markdown,
             isTextSelectable = isTextSelectable,
+            afterSetMarkdown = messageTapListener(),
             style = style,
             onLinkClicked = { url ->
                 when {
@@ -204,6 +240,7 @@ private fun MessageNodes(
                 is QouteNode.Text -> MarkdownText(
                     markdown = node.content,
                     isTextSelectable = isTextSelectable,
+                    afterSetMarkdown = messageTapListener(),
                     style = style,
                     onLinkClicked = { url ->
                         when {
@@ -279,6 +316,7 @@ private fun ZulipQuoteBlock(
             MarkdownText(
                 markdown = header.toMarkdownLine(),
                 isTextSelectable = isTextSelectable,
+                afterSetMarkdown = messageTapListener(),
                 style = headerStyle,
                 onLinkClicked = { url ->
                     when {

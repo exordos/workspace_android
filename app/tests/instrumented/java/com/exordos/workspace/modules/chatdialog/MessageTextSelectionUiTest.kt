@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.accessibility.AccessibilityNodeInfo
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.widget.TextView
@@ -19,6 +20,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithTag
@@ -52,6 +54,7 @@ import com.exordos.workspace.ui.theme.WokspaceTheme
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -94,6 +97,35 @@ class MessageTextSelectionUiTest {
         selectAndCopy("Начало выделение конец", "выделение")
     }
 
+    @Test fun tappingToDismissTextSelectionDoesNotOpenActions(): Unit = runBlocking {
+        showChat(own = true)
+        val text = onView(body("Начало выделение конец"))
+        text.perform(touchWord("выделение", Tap.LONG)).check { view, error ->
+            if (error != null) throw error
+            assertTrue((view as TextView).hasSelection())
+        }
+        text.perform(touchWord("Начало", Tap.SINGLE))
+        compose.onNodeWithText("👍").assertDoesNotExist()
+    }
+
+    @Test fun tappingBubblePaddingDismissesSelectionBeforeOpeningActions(): Unit = runBlocking {
+        showChat(own = true)
+        val text = onView(body("Начало выделение конец"))
+        text.perform(touchWord("выделение", Tap.LONG)).check { view, error ->
+            if (error != null) throw error
+            assertTrue((view as TextView).hasSelection())
+        }
+        val bubble = compose.onNodeWithTag("message-bubble-$MESSAGE", useUnmergedTree = true)
+        bubble.performTouchInput { click(Offset(20f, 12f)) }
+        compose.onNodeWithText("👍").assertDoesNotExist()
+        text.check { view, error ->
+            if (error != null) throw error
+            assertTrue(!(view as TextView).hasSelection())
+        }
+        bubble.performTouchInput { click(Offset(20f, 12f)) }
+        compose.onNodeWithText("👍").assertIsDisplayed()
+    }
+
     @Test fun ownFormattedMessageCopiesRenderedTextWithoutMarkdownMarkers() = runBlocking {
         showChat(own = true)
         selectAndCopy("Начало выделение конец", "выделение")
@@ -128,13 +160,47 @@ class MessageTextSelectionUiTest {
         selectAndCopy("Автор", "Автор")
     }
 
-    @Test fun linkStillOpensItsOriginalDestination() {
+    @Test fun tappingFormattedTextOpensActionsAndSendsLikeForThatMessage(): Unit = runBlocking {
+        val reaction = AtomicReference<String>()
+        showChat(own = false, onReaction = reaction::set)
+        onView(body("Начало выделение конец")).perform(touchWord("выделение", Tap.SINGLE))
+        compose.onNodeWithText("👍").assertIsDisplayed().performClick()
+        compose.waitUntil(5_000) { reaction.get() != null }
+        val request = Json.parseToJsonElement(reaction.get()).jsonObject
+        assertEquals(MESSAGE, request.getValue("message_uuid").jsonPrimitive.content)
+        assertEquals("👍", request.getValue("emoji_name").jsonPrimitive.content)
+        compose.onNodeWithText("Ответить").assertDoesNotExist()
+    }
+
+    @Test fun tappingOwnBubbleOpensTheSameMenuAsLongPress(): Unit = runBlocking {
+        showChat(own = true)
+        compose.onNodeWithTag("message-bubble-$MESSAGE", useUnmergedTree = true).performTouchInput {
+            click(Offset(20f, 12f))
+        }
+        compose.onNodeWithText("👍").assertIsDisplayed()
+        compose.onNodeWithText("Изменить").assertIsDisplayed()
+    }
+
+    @Test fun tappingQuoteTextOpensActionsForTheContainingMessage(): Unit = runBlocking {
+        showChat(own = false, content = "> **Original author**:\n> Quoted fragment end\n\nReply")
+        onView(body("Quoted fragment end")).perform(touchWord("fragment", Tap.SINGLE))
+        compose.onNodeWithText("👍").assertIsDisplayed()
+    }
+
+    @Test fun linkStillOpensItsOriginalDestination(): Unit = runBlocking {
         val monitor = instrumentation.addMonitor(IntentFilter(Intent.ACTION_VIEW).apply {
             addDataScheme("https")
         }, ActivityResult(Activity.RESULT_CANCELED, null), true)
         try {
-            showMarkdown("Before [website](https://example.invalid/selection) after")
+            // Keep the link clear of Android's bottom-left clipboard preview after copy tests.
+            showChat(own = true, content = "Before [website](https://example.invalid/selection) after")
             onView(body("Before website after")).perform(touchWord("website", Tap.SINGLE))
+            assertEquals(1, monitor.hits)
+            compose.onNodeWithText("👍").assertDoesNotExist()
+            // Exercise two separate taps, outside the native double-tap word selection window.
+            delay(ViewConfiguration.getDoubleTapTimeout().toLong())
+            onView(body("Before website after")).perform(touchWord("after", Tap.SINGLE))
+            compose.onNodeWithText("👍").assertIsDisplayed()
             assertEquals(1, monitor.hits)
         } finally {
             instrumentation.removeMonitor(monitor)
@@ -184,32 +250,32 @@ class MessageTextSelectionUiTest {
         showChat(own = false, content = SWIPE_TEXT, onSend = sent::set)
         val input = compose.onNodeWithTag("message-composer-input")
         input.performTextInput("CASSI reply")
-        val row = compose.onNodeWithTag("chat-message-$MESSAGE")
         val bubble = compose.onNodeWithTag("message-bubble-$MESSAGE", useUnmergedTree = true)
         val initialBounds = bubble.fetchSemanticsNode().boundsInRoot
-        val origin = initialBounds.center - row.fetchSemanticsNode().boundsInRoot.topLeft
         val density = context.resources.displayMetrics.density
 
         compose.mainClock.autoAdvance = false
         try {
-            row.performTouchInput {
-                down(origin)
+            // The keyboard can move the row between layout reads. Start in bubble coordinates.
+            bubble.performTouchInput {
+                down(center)
                 moveBy(Offset(-26f * density, 0f))
             }
             compose.mainClock.advanceTimeByFrame()
             assertEquals(initialBounds.right - 26f * density, bubble.fetchSemanticsNode().boundsInRoot.right, 2f)
-            row.performTouchInput { moveBy(Offset(-44f * density, 0f)) }
+            bubble.performTouchInput { moveBy(Offset(-44f * density, 0f)) }
             compose.mainClock.advanceTimeByFrame()
             assertEquals(initialBounds.right - 70f * density, bubble.fetchSemanticsNode().boundsInRoot.right, 2f)
-            row.performTouchInput { moveBy(Offset(-35f * density, 0f)) }
+            bubble.performTouchInput { moveBy(Offset(-35f * density, 0f)) }
             compose.mainClock.advanceTimeByFrame()
             assertEquals(initialBounds.right - 80f * density, bubble.fetchSemanticsNode().boundsInRoot.right, 2f)
             compose.runOnIdle { assertEquals(null, chat.currentQuotedMessage.value) }
-            row.performTouchInput { up() }
+            bubble.performTouchInput { up() }
         } finally {
             compose.mainClock.autoAdvance = true
         }
         compose.runOnIdle { assertEquals(MESSAGE, chat.currentQuotedMessage.value?.message?.uuid) }
+        compose.onNodeWithText("👍").assertDoesNotExist()
         compose.onNodeWithText("Ответить").assertIsDisplayed()
         assertEquals(initialBounds.right, bubble.fetchSemanticsNode().boundsInRoot.right, 2f)
         input.assertTextContains("CASSI reply")
@@ -271,6 +337,7 @@ class MessageTextSelectionUiTest {
         val density = context.resources.displayMetrics.density
         row.performTouchInput { swipe(origin, origin + Offset(-12f * density, 100f * density), 360) }
         row.assertIsNotDisplayed()
+        compose.onNodeWithText("👍").assertDoesNotExist()
         compose.runOnIdle { assertEquals(null, chat.currentQuotedMessage.value) }
     }
 
@@ -350,6 +417,7 @@ class MessageTextSelectionUiTest {
         content: String = "Начало **выделение** конец",
         olderMessages: Int = 0,
         onSend: ((String) -> Unit)? = null,
+        onReaction: ((String) -> Unit)? = null,
     ) {
         val ownerInfo = UserResponseData(username = "cassi", uuid = OWNER, status = "active", avatar = "")
         val stream = Stream(STREAM, 0, 0, 0, TIME, "CASSI selection", false, 0,
@@ -357,6 +425,12 @@ class MessageTextSelectionUiTest {
         server = LoopbackWorkspaceServer { request ->
             if (request.path.endsWith("/me/")) return@LoopbackWorkspaceServer LoopbackWorkspaceServer.Response(Json.encodeToString(ownerInfo))
             if (request.path.endsWith("/streams/")) return@LoopbackWorkspaceServer LoopbackWorkspaceServer.Response(Json.encodeToString(listOf(stream)))
+            if (request.method == "POST" && request.path == "/api/workspace/v1/messenger/message_reactions/") {
+                onReaction?.invoke(request.body)
+                return@LoopbackWorkspaceServer LoopbackWorkspaceServer.Response(
+                    """{"uuid":"88888888-8888-4888-8888-888888888888","user_uuid":"$OWNER","message_uuid":"$MESSAGE","emoji_name":"👍"}"""
+                )
+            }
             if (request.method == "POST" && request.path == "/api/workspace/v1/messenger/messages/") {
                 onSend?.invoke(request.body)
                 LoopbackWorkspaceServer.Response("""{"uuid":"66666666-6666-4666-8666-666666666666","topic_uuid":"$TOPIC"}""")
