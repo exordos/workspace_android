@@ -140,9 +140,10 @@ trailing newline and must not break formatting checks on source files.
    Include recent topics whose timestamps use different offsets.
    Open an unread topic and return while navigation is still in progress.
    Swipe left before the panel settles and check that the topic is visible.
-   Also interrupt a rightward dismissal with a left swipe. After a normal
-   return, check that the conversation is gone and the topic panel is in
-   place within 250 ms on the Compose test clock.
+   Also interrupt a rightward dismissal with a left swipe. On the Compose
+   test clock, check that opening a topic removes the chat list within
+   150 ms. On return, check that the conversation is gone and the same
+   topic panel is back in place within 150 ms.
    Send a message at the bottom of a full conversation. Delay confirmation,
    return a different ID and check the previous row and the sent bubble on
    successive frames. Only one copy of the message should be visible.

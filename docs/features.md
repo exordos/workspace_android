@@ -44,8 +44,10 @@ them. Otherwise, fully muted chats and channels inactive for 180 days can be
 expanded below the list. Pins and the current conversation stay visible.
 A direct conversation stays visible regardless of age unless fully muted.
 Expand the topic preview to see more open topics and then completed topics.
-Returning from a conversation to a list uses a 180 ms fade. The selected
-chat’s topic panel returns in place without repeating its entrance animation.
+Opening a conversation from the chat list and returning to it both use an
+80 ms fade. The selected chat’s topic panel returns in place without
+repeating its entrance animation. Returning to Inbox, Drafts or Mentions
+keeps the 180 ms fade.
 Swipe the panel right to dismiss it. A left swipe during dismissal brings the
 same topics back.
 
