@@ -546,7 +546,14 @@ class EventsRepository(
 
     internal fun closeConversation(owner: Any) {
         synchronized(realtimeStateLock) {
-            if (openConversation.value?.owner === owner) openConversation.value = null
+            val active = openConversation.value ?: return
+            if (active.owner !== owner) return
+            openConversation.value = null
+            // Expire the head without joining the cached unread page to the distant tail.
+            windows.update { current ->
+                val window = current[active.key]
+                if (window?.upperBound == null) current else current + (active.key to window.copy(validatedAt = null))
+            }
         }
     }
 
@@ -561,16 +568,17 @@ class EventsRepository(
 
     internal fun conversationHistory(streamUuid: String, topicUuid: String): Flow<List<MessageUIO>> {
         val key = "$streamUuid.$topicUuid"
-        val bounds = windows.map { it[key]?.lowerBound }.distinctUntilChanged()
+        val bounds = windows.map { it[key]?.lowerBound to it[key]?.upperBound }.distinctUntilChanged()
         val changes = db.invalidationTracker.createFlow("MessageUIO")
         return combine(changes, bounds, pendingMessageUuids, queued) { _, _, _, _ ->
             // The Room notification and outbox update can arrive in either order. Read one
             // snapshot so confirmation cannot briefly remove the bubble or show both IDs.
             val (rows, outgoing, boundary) = historyMutex.withLock {
-                Triple(messageDao.loadConversation(streamUuid, topicUuid), queued.value, windows.value[key]?.lowerBound)
+                Triple(messageDao.loadConversation(streamUuid, topicUuid), queued.value, windows.value[key])
             }
             val local = outgoing.filter { it.stream == streamUuid && it.topic == topicUuid }.map { it.asMessage() }
-            orderedHistory(rows.filter(::inProject) + local, boundary, pendingMessageUuids.value + local.map { it.uuid })
+            orderedHistory(rows.filter(::inProject) + local, boundary?.lowerBound,
+                pendingMessageUuids.value + local.map { it.uuid }, boundary?.upperBound)
         }.distinctUntilChanged().flowOn(Dispatchers.Default)
     }
 
@@ -579,21 +587,34 @@ class EventsRepository(
         topicUuid: String,
         pageMarker: String? = null,
         recovering: Boolean = false,
+        page: HistoryPage = HistoryPage.HISTORY,
     ): HistoryResult {
         val key = "$streamUuid.$topicUuid"
         if (!scope.isActive || topicDeleted(streamUuid, topicUuid)) return obsoleteHistory()
         val request = synchronized(realtimeStateLock) {
             requestedConversations += key
             if (messageResyncRequired) staleConversations += key
-            val replace = pageMarker == null && (recovering || key in staleConversations && !messageResyncRequired)
-            HistoryRequests.Key(key, pageMarker, historyGeneration, replace)
+            val replace = page == HistoryPage.HISTORY && pageMarker == null &&
+                (recovering || key in staleConversations && !messageResyncRequired)
+            HistoryRequests.Key(key, pageMarker, historyGeneration, replace, page)
         }
+        val reader = openConversation.value
         return historyRequests.load(request) {
-            fetchHistoryPage(streamUuid, topicUuid, request)
+            val result = fetchHistoryPage(streamUuid, topicUuid, request)
+            // A concurrent push may validate a new tail during the two-step lookup.
+            // Re-read the bounds once for the same visit and repository generation.
+            // A second conflict remains a retryable error instead of leaving the UI idle.
+            if (result is ApiResult.Error && result.error.code == "UNREAD_WINDOW_CHANGED" &&
+                openConversation.value === reader) {
+                fetchHistoryPage(streamUuid, topicUuid, request)
+            } else result
         }
     }
 
     private fun obsoleteHistory() = ApiResult.Error(ApiError("History response is obsolete", "HISTORY_RESPONSE_OBSOLETE"))
+
+    private fun unreadWindowChanged() =
+        ApiResult.Error(ApiError("History changed while opening", "UNREAD_WINDOW_CHANGED"))
 
     private suspend fun fetchHistoryPage(
         streamUuid: String,
@@ -611,29 +632,90 @@ class EventsRepository(
         }
         val startingWindow = historyWindow(streamUuid, topicUuid)
         if (!current()) return obsoleteHistory()
-        if (request.marker != null && startingWindow.endReached) return ApiResult.Success(emptyList())
+        val lookup = request.page == HistoryPage.FIRST_UNREAD || request.page == HistoryPage.FIRST_MENTION
+        val forward = request.page != HistoryPage.HISTORY
+        if (!forward && request.marker != null && startingWindow.endReached) return ApiResult.Success(emptyList())
+        if (request.page == HistoryPage.NEWER && request.marker != startingWindow.upperBound?.uuid) return obsoleteHistory()
         val before = messageDao.loadConversation(streamUuid, topicUuid)
         val boundOwner = tokenStore.catalogUser(captured)
-        val response = client.performRequest(MessagesRequest(streamUuid, topicUuid, pageLimit, request.marker), serverId, captured)
-        if (boundOwner != null && tokenStore.catalogUser(captured) != boundOwner) return obsoleteHistory()
-        if (user.getServer(serverId) != captured || !current()) return obsoleteHistory()
+        suspend fun fetch(query: MessagesRequest): HistoryResult {
+            val result = client.performRequest(query, serverId, captured)
+            if (boundOwner != null && tokenStore.catalogUser(captured) != boundOwner) return obsoleteHistory()
+            if (user.getServer(serverId) != captured || !current()) return obsoleteHistory()
+            return result
+        }
+        fun belongs(row: MessageUIO) = row.streamUuid == streamUuid && row.topicUuid == topicUuid &&
+            inProject(row)
+
+        var anchor: MessageUIO? = null
+        if (lookup) {
+            // The first unread may be thousands of rows before the newest page. Query the
+            // user's flags directly, skipping optimistic reads still in the delivery queue.
+            val mentions = request.page == HistoryPage.FIRST_MENTION
+            val pending = pendingReads.first()
+            val limit = (pending.size + 1).coerceAtMost(pageLimit)
+            var cursor: MessagePosition? = null
+            while (anchor == null) {
+                val result = fetch(MessagesRequest(streamUuid, topicUuid, limit, cursor?.uuid,
+                    ascending = true, unreadOnly = true, mentionsOnly = mentions))
+                if (result is ApiResult.Error) return result
+                val rows = (result as ApiResult.Success).value.filter {
+                    belongs(it) && !it.isOwn && !it.read && (!mentions || it.mentioned)
+                }
+                val skipped = pendingReads.first()
+                anchor = historyMutex.withLock {
+                    currentCoroutineContext().ensureActive()
+                    if (!current()) return obsoleteHistory()
+                    val window = historyWindow(streamUuid, topicUuid)
+                    if (window != startingWindow) return unreadWindowChanged()
+                    for (row in rows) {
+                        if (row.uuid in skipped || row.uuid in deletedMessages) continue
+                        val cached = messageDao.findByUuid(row.uuid)
+                        if (cached?.read == true) continue
+                        // A replacement head may have moved this row outside the visible range.
+                        // Validate both its current Room state and bounds before the fast return.
+                        if (cached != null && belongs(cached) &&
+                            (window.lowerBound == null || cached.position() >= window.lowerBound) &&
+                            (window.upperBound == null || cached.position() <= window.upperBound)) {
+                            return ApiResult.Success(listOf(cached))
+                        }
+                        return@withLock row
+                    }
+                    null
+                }
+                if (anchor != null) break
+                val last = rows.lastOrNull()?.position() ?: return ApiResult.Success(emptyList())
+                if (rows.size < limit || cursor != null && last <= cursor) return ApiResult.Success(emptyList())
+                cursor = last
+            }
+        }
+        val marker = anchor?.uuid ?: request.marker
+        val response = fetch(MessagesRequest(streamUuid, topicUuid, pageLimit, marker, ascending = forward))
         if (response is ApiResult.Error) return response
         val received = (response as ApiResult.Success).value
-        val snapshot = received.filter {
-            it.streamUuid == streamUuid && it.topicUuid == topicUuid && inProject(it)
-        }
+        val page = received.filter(::belongs)
+        val snapshot = listOfNotNull(anchor) + page
         return historyMutex.withLock {
             currentCoroutineContext().ensureActive()
             val window = historyWindow(streamUuid, topicUuid)
-            if (!current() || request.marker != null && window != startingWindow) return@withLock obsoleteHistory()
-            val next = (if (request.recovery) HistoryWindow() else window)
-                .afterPage(snapshot, pageLimit, request.marker, SystemClock.elapsedRealtime())
+            if (!current()) return@withLock obsoleteHistory()
+            if (lookup && window != startingWindow) return@withLock unreadWindowChanged()
+            if (request.marker != null && window != startingWindow) return@withLock obsoleteHistory()
+            // Cursor recovery is authoritative for the newest page only. Keep the
+            // reader's separate range until paging or a new visit bridges the gap.
+            val replaceHistory = request.recovery && window.upperBound == null
+            val next = if (forward) {
+                window.afterForwardPage(page, pageLimit, anchor)
+            } else {
+                (if (replaceHistory) HistoryWindow() else window)
+                    .afterPage(snapshot, pageLimit, request.marker, SystemClock.elapsedRealtime())
+            }
             val result = db.withWriteTransaction {
                 val rows = messageDao.loadConversation(streamUuid, topicUuid)
                 val merged = mergeMessageHistorySnapshot(before, rows, snapshot, pendingMessageUuids.value, deletedMessages)
-                if (request.recovery) {
+                if (replaceHistory) {
                     messageDao.deleteConversation(streamUuid, topicUuid)
-                } else if (request.marker == null && snapshot.size == received.size) {
+                } else if (!forward && request.marker == null && snapshot.size == received.size) {
                     // Only the range covered by this page is authoritative. A live
                     // change or optimistic row is already retained in merged.
                     missingFromHead(rows, merged, snapshot, pageLimit).forEach { messageDao.deleteByUuid(it) }

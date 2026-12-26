@@ -54,7 +54,11 @@ same topics back.
 The badge shows the active count, or the passive count in gray when there
 are no active messages. A muted channel can have exceptions for a topic's
 mentions or all messages. Direct chat controls offer all messages or mute.
-When you stop scrolling, visible incoming messages count as read immediately.
+
+Opening a chat takes you to the first unread incoming message. If there are
+none, you see the latest messages. Inbox still takes you to the first message
+that matches your notification settings. Messages count as read as their
+bottom edges come into view. Skipping ahead leaves unseen messages unread.
 Their backgrounds pulse gently until the server confirms the read. You can
 leave the conversation while confirmation is pending. The app retries after
 a connection failure. If the server refuses a read, its unread count returns.

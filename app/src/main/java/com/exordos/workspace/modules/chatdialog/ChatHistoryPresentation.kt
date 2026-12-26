@@ -108,8 +108,10 @@ internal fun initialChatMessageIndex(
     firstUnreadMessageUuid: String?,
     isEligibleUnread: (MessageUIO) -> Boolean = { !it.read },
 ): Int {
-    if (firstUnreadMessageUuid == null) return messages.lastIndex
-    return messages.indexOfFirst { it.uuid == firstUnreadMessageUuid }.takeIf { it >= 0 }
-        ?: messages.indexOfFirst(isEligibleUnread).takeIf { it >= 0 }
-        ?: messages.lastIndex
+    if (firstUnreadMessageUuid != null) {
+        val target = messages.indexOfFirst { it.uuid == firstUnreadMessageUuid }
+        if (target >= 0) return target
+    }
+    return messages.indexOfFirst { !it.isOwn && !it.read && isEligibleUnread(it) }
+        .takeIf { it >= 0 } ?: messages.lastIndex
 }

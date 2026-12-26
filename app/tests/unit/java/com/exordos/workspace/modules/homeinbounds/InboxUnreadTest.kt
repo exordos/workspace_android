@@ -74,6 +74,9 @@ class InboxUnreadTest {
         assertEquals(1, initialChatMessageIndex(messages.map { it.copy(read = true) }, "first"))
         assertEquals(1, initialChatMessageIndex(messages, "deleted"))
         assertEquals(2, initialChatMessageIndex(messages.map { it.copy(read = true) }, "deleted"))
-        assertEquals(2, initialChatMessageIndex(messages, null))
+        assertEquals(1, initialChatMessageIndex(messages, null))
+        assertEquals(2, initialChatMessageIndex(messages.map { it.copy(read = true) }, null))
+        assertEquals(2, initialChatMessageIndex(messages.map { it.copy(isOwn = it.uuid == "first") }, null))
+        assertEquals(2, initialChatMessageIndex(messages, "last"))
     }
 }

@@ -107,6 +107,23 @@ trailing newline and must not break formatting checks on source files.
    Confirm that the second page is requested, the ninth row appears, and
    the hidden last message receives no read acknowledgement. Repeat after
    pausing the activity and failing one read request.
+   Open an ordinary chat with 30 unread messages. Check that the oldest is
+   on screen, then scroll slowly. Compare individual read requests and the
+   remaining count with the visible rows. Repeat with a short cache and
+   delayed refresh, a message taller than the viewport and an unread range
+   over five pages deep. For the tall message, check that its notification
+   disappears as soon as the top is visible and returns on pause. No read
+   should be sent until the bottom comes into view. Open an unread cached
+   message while its refresh is blocked, then fail that request. Its card
+   should stay hidden while the row is visible and the message must remain unread.
+   Check that paging forward never exposes a gap or
+   marks skipped messages read. Race the initial unread lookup against a
+   tail refresh, both when the anchor needs another page and when a
+   replacement head moves a cached anchor outside the loaded range.
+   Close and reopen offline, then exercise cursor recovery
+   with the distant unread window open. The cached tail must stay hidden.
+   Refresh the newest 100 rows of a fully loaded Inbox topic. An earlier
+   unread message outside that response must still win over a new arrival.
 3. In a protected chat, scroll back past an attachment, receive a message,
    then return to the bottom. Check that the viewport settles and the next
    incoming message appears. Repeat after other protected chat tests.

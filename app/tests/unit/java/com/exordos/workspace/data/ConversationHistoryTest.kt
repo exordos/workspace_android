@@ -107,14 +107,35 @@ class ConversationHistoryTest {
         assertFalse(window.endReached)
     }
 
-    @Test fun onlySettledRowsAreAttemptedOnceUntilResume() {
+    @Test fun aDistantUnreadWindowDoesNotExposeTheTailUntilTheGapIsFilled() {
+        val history = ('a'..'j').map { message(it.toString()) }
+        val tail = history.takeLast(2)
+        val head = HistoryWindow().afterPage(tail, 2, null, 10)
+        val middle = head.afterForwardPage(history.slice(3..4), 2, history[2])
+        fun visible(window: HistoryWindow) = orderedHistory(history, window.lowerBound, upperBound = window.upperBound)
+        assertEquals(history.slice(2..4), visible(middle))
+        assertEquals(history.slice(2..4), visible(middle.afterPage(tail, 2, null, 20)))
+        val expired = middle.copy(validatedAt = null)
+        assertEquals(history.slice(2..4), visible(expired.afterPage(emptyList(), 2, null, 20)))
+        assertEquals(tail, visible(expired.afterPage(tail, 2, null, 20)))
+        val older = middle.afterPage(history.take(2), 2, "c", 30)
+        assertEquals(history.take(5), visible(older))
+        val next = older.afterForwardPage(history.slice(5..6), 2, null)
+        assertEquals(history.take(7), visible(next))
+        val more = next.afterForwardPage(history.slice(7..8), 2, null)
+        assertEquals(history.take(9), visible(more))
+        val joined = more.afterForwardPage(history.takeLast(1), 2, null)
+        assertNull(joined.upperBound)
+        assertEquals(history, visible(joined))
+    }
+
+    @Test fun onlyRowsPresentInBothSamplesAreAttemptedOnceUntilResume() {
         val attempts = VisibleReadAttempts()
         val rows = setOf("a")
-        assertTrue(attempts.settled(rows, rows, true).isEmpty())
-        assertTrue(attempts.settled(rows, setOf("b"), false).isEmpty())
-        assertEquals(listOf("a"), attempts.settled(rows, rows, false))
-        assertTrue(attempts.settled(rows, rows, false).isEmpty())
-        assertEquals(listOf("a"), VisibleReadAttempts().settled(rows, rows, false))
+        assertTrue(attempts.settled(rows, setOf("b")).isEmpty())
+        assertEquals(listOf("a"), attempts.settled(rows, setOf("a", "b")))
+        assertTrue(attempts.settled(rows, rows).isEmpty())
+        assertEquals(listOf("a"), VisibleReadAttempts().settled(rows, rows))
     }
 
     @Test fun onlyConcurrentIdenticalPagesShareWorkAndOneCancelledReaderCannotLoseThePage() = runBlocking {

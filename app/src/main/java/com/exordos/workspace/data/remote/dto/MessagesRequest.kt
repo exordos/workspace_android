@@ -16,14 +16,20 @@ data class MessagesRequest(
     val streamId: String,
     val topicId: String?,
     val pageLimit: Int,
-    val pageMarker: String?
+    val pageMarker: String?,
+    val ascending: Boolean = false,
+    val unreadOnly: Boolean = false,
+    val mentionsOnly: Boolean = false,
 ): UIORequest<MessagesRequestData, List<MessageResponse>, List<MessageUIO>, ApiError> {
     override fun toUio(dto: List<MessageResponse>): List<MessageUIO> = dto.map { it.toUio() }
     override val method: HTTPMethod = HTTPMethod.GET
     override val requiresApiKey: Boolean = true
     override val url: String = "/api/workspace/v1/messenger/messages/"
     override val data = MessagesRequestData(
-        streamId, topicId, pageLimit, pageMarker, "created_at", "desc"
+        streamId, topicId, pageLimit, pageMarker, "created_at", if (ascending) "asc" else "desc",
+        read = false.takeIf { unreadOnly },
+        isOwn = false.takeIf { unreadOnly },
+        mentioned = true.takeIf { mentionsOnly },
     )
 }
 
@@ -57,7 +63,10 @@ data class MessagesRequestData(
     @SerialName("page_limit") val pageLimit: Int,
     @SerialName("page_marker") val pageMarker: String?,
     @SerialName("sort_key") val sortKey: String,
-    @SerialName("sort_dir") val sortDir: String
+    @SerialName("sort_dir") val sortDir: String,
+    val read: Boolean? = null,
+    @SerialName("is_own") val isOwn: Boolean? = null,
+    val mentioned: Boolean? = null,
 )
 
 @Serializable

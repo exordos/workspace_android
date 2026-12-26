@@ -202,13 +202,26 @@ The following observable behavior defines compatibility with the tg.3 prototype.
   preview. When a topic changes during a request, Inbox retries only the
   rejected streams that still have a gap. A second conflict leaves the
   retry button available.
-- Inbox opens a complete cached unread range at the first unread row. A
-  stale or partial range still requires a history lookup to locate the anchor.
-  The initial search loads up to four additional pages. Deeper messages
-  remain available by scrolling. Receiving a page does not mark the topic read.
-  The conversation must be resumed and stationary. Only incoming unread
-  messages visible across consecutive frames qualify. Encrypted placeholders
-  qualify only after decryption. Explicit read-through remains a separate action.
+- Open ordinary chats at the oldest incoming unread message, including quiet
+  messages. If the newest page leaves older history unknown, query incoming
+  unread rows in ascending order, skipping pending reads. Inbox applies the
+  notification policy and asks for mentions only when appropriate. For a
+  distant match, load an unfiltered page after its UUID and bound the visible
+  window on both sides. Page in either direction without joining separate
+  ranges. An explicit navigation target takes priority. A missing explicit
+  target still has a four-page backfill limit. If a simultaneous head refresh
+  supersedes the unread lookup, retry it once for the same visit. A second
+  conflict offers a manual retry.
+- Closing a conversation expires a partial window without dropping its bounds.
+  An offline visit still sees a contiguous range. A successful latest page
+  resets the range on a new visit. During cursor recovery an open partial
+  window stays in place while the client reconciles the newest page.
+- Show a cached unread target immediately, even offline. Wait for the opening
+  query and pending-read projection before following the bottom or sending receipts.
+  In a resumed chat, acknowledge incoming readable rows whose bottom edge is
+  visible across two samples. Sample again on the next frame at rest or after
+  200 ms during a scroll. Encrypted placeholders qualify after decryption.
+  Explicit read-through remains a separate action.
 - Realtime topic deletion removes the topic, messages, reactions, receipts
   and previews together. The open screen closes. Drafts and queued text
   remain separate. The repository ignores late history and catalog results

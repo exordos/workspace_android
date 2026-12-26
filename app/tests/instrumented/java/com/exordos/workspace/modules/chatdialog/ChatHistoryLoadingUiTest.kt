@@ -1,5 +1,8 @@
 package com.exordos.workspace.modules.chatdialog
 
+import android.Manifest
+import android.app.NotificationManager
+import android.os.Build
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
@@ -10,21 +13,32 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipe
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.navigation.compose.rememberNavController
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import com.exordos.workspace.LocalBottomBarVisible
 import com.exordos.workspace.data.SecureTokenStore
+import com.exordos.workspace.data.push.PushInbox
+import com.exordos.workspace.data.push.PushKeyStore
+import com.exordos.workspace.data.push.PushRoute
+import com.exordos.workspace.data.push.WorkspacePushNotifications
+import com.exordos.workspace.data.remote.ApiResult
 import com.exordos.workspace.data.remote.dto.MessageResponse
 import com.exordos.workspace.data.remote.dto.MessageResponsePayload
 import com.exordos.workspace.data.remote.dto.Stream
@@ -35,6 +49,7 @@ import com.exordos.workspace.fixtures.LoopbackWorkspaceServer
 import com.exordos.workspace.fixtures.WorkspaceTestAccount
 import com.exordos.workspace.ui.theme.WokspaceTheme
 import java.time.Instant
+import java.util.UUID
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -377,6 +392,274 @@ class ChatHistoryLoadingUiTest {
         assertTrue(readPaths.none { it.contains("read_up_to") || it.contains("/entry-119/") })
     }
 
+    @Test
+    fun ordinaryOpenStartsAtOldestUnreadAndReadsOnlyVisibleRows(): Unit = runBlocking {
+        val history = incomingHistory()
+        openChat(head = history.last().uuid, unreadTotal = history.size) { history.asReversed() }
+        val visible = checkVisibleReads(history.size)
+        assertTrue("The oldest unread must be visible on entry", 1 in visible)
+        assertTrue("Do not read the hidden tail on entry", 30 !in sentReads())
+    }
+
+    @Test
+    fun anchoredOpenKeepsTheTailUnreadThroughAShortScroll(): Unit = runBlocking {
+        val history = incomingHistory()
+        openChat(firstUnread = history.first().uuid, head = history.last().uuid,
+            unreadTotal = history.size) { history.asReversed() }
+        val before = checkVisibleReads(history.size)
+        assertTrue(1 in before)
+        compose.onNodeWithTag("chat-message-entry-4").performTouchInput {
+            swipe(start = center, end = center.copy(y = center.y - 600f), durationMillis = 700)
+        }
+        compose.waitUntil(7_000) { sentReads().any { it !in before } }
+        val after = checkVisibleReads(history.size, before)
+        assertTrue(after.max() > before.max())
+        assertTrue(30 !in sentReads())
+    }
+
+    @Test
+    fun slowRefreshDoesNotAdvancePastTheUnreadScreen(): Unit = runBlocking {
+        val history = incomingHistory().take(16)
+        openChat(cached = history.take(8), head = history.last().uuid, unreadTotal = history.size) {
+            firstRequest.countDown()
+            check(returnSuccess.await(15, TimeUnit.SECONDS))
+            history.asReversed()
+        }
+        try {
+            assertTrue(firstRequest.await(7, TimeUnit.SECONDS))
+            awaitRow("entry-1")
+            compose.waitForIdle()
+            assertTrue("A provisional cache cannot acknowledge the conversation", readPaths.isEmpty())
+        } finally {
+            returnSuccess.countDown()
+        }
+        withTimeout(12_000) {
+            account.repo.conversationHistory(STREAM, TOPIC).first { it.size == history.size }
+        }
+        val visible = checkVisibleReads(history.size)
+        assertTrue("Do not jump to the end after a late page", 1 in visible)
+        assertTrue("The unseen last message must stay unread", 16 !in sentReads())
+    }
+
+    @Test
+    fun partiallyVisibleMessageHidesItsNotificationWithoutSendingARead(): Unit = runBlocking {
+        val tall = incomingHistory(1).single().copy(payload = MessageResponsePayload("markdown", "Long text\n".repeat(150)))
+        openChat(head = tall.uuid) { listOf(tall) }
+        checkNotificationWhileVisible(tall.uuid)
+    }
+
+    @Test
+    fun cachedMessageHidesItsNotificationWhileHistoryLoadsAndFails(): Unit = runBlocking {
+        val cached = incomingHistory(1).single()
+        openChat(cached = listOf(cached), firstUnread = cached.uuid)
+        assertTrue(firstRequest.await(5, TimeUnit.SECONDS))
+        checkNotificationWhileVisible(cached.uuid) {
+            returnFailure.countDown()
+            waitForText("Не удалось загрузить сообщения")
+            awaitRow(cached.uuid)
+        }
+    }
+
+    private fun checkNotificationWhileVisible(messageId: String, whileVisible: () -> Unit = {}) {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        if (Build.VERSION.SDK_INT >= 33) {
+            instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.POST_NOTIFICATIONS)
+        }
+        awaitRow(messageId)
+        val activity = compose.activityRule.scenario
+        activity.moveToState(Lifecycle.State.STARTED)
+
+        val serverId = account.config.id
+        val keys = PushKeyStore(context)
+        val notifications = WorkspacePushNotifications(context)
+        val manager = context.getSystemService(NotificationManager::class.java)
+        try {
+            val registration = keys.getOrCreate(serverId, "organization", requireNotNull(account.config.projectUuid), OWNER)
+            val route = PushRoute(UUID.randomUUID().toString(), serverId, registration.organizationUuid,
+                registration.projectUuid, OWNER, STREAM, TOPIC, messageId, topicUpdate = true)
+            val tag = WorkspacePushNotifications.messageTag(route.identity)
+            fun shown() = manager.activeNotifications.any { it.tag == tag }
+            PushInbox(context).updateTopic(route, System.currentTimeMillis(), 1, 1, 1, UUID.randomUUID().toString())
+            notifications.restore()
+            compose.waitUntil(5_000) { shown() }
+
+            activity.moveToState(Lifecycle.State.RESUMED)
+            awaitRow(messageId)
+            compose.waitUntil(5_000) { !shown() }
+            whileVisible()
+            assertTrue("The visible message must stay hidden from notifications", !shown())
+            assertTrue("The message must remain unread", readPaths.isEmpty())
+
+            activity.moveToState(Lifecycle.State.STARTED)
+            compose.waitUntil(5_000) { shown() }
+        } finally {
+            notifications.cancelServer(serverId)
+            keys.remove(serverId)
+        }
+    }
+
+    @Test
+    fun aMessageTallerThanTheScreenIsReadWhenItsEndAppears(): Unit = runBlocking {
+        val history = incomingHistory(2)
+        val tall = history.first().copy(payload = MessageResponsePayload("markdown", "Long text\n".repeat(150)))
+        openChat(head = history.last().uuid) { listOf(history.last().copy(read = true), tall) }
+        awaitRow("entry-1")
+        compose.waitForIdle()
+        compose.onNodeWithTag("chat-message-entry-2").assertDoesNotExist()
+        assertTrue(readPaths.isEmpty())
+        val list = hasScrollToIndexAction() and hasAnyDescendant(hasTestTag("chat-message-entry-1"))
+        compose.onNode(list).performScrollToIndex(1)
+        awaitRow("entry-2")
+        compose.waitUntil(7_000) { 1 in sentReads() }
+        assertEquals(setOf(1), sentReads())
+    }
+
+    private suspend fun openLongHistory(
+        queries: ConcurrentLinkedQueue<List<String>> = ConcurrentLinkedQueue(),
+        blockFirstPage: Boolean = false,
+    ) {
+        val history = incomingHistory(650)
+        openChat(head = history.last().uuid, unreadTotal = history.size, servePage = { query, marker ->
+            queries.add(query)
+            if (blockFirstPage && "sort_dir=asc" in query && marker == "entry-1") {
+                firstRequest.countDown()
+                check(returnSuccess.await(15, TimeUnit.SECONDS))
+            }
+            val index = history.indexOfFirst { it.uuid == marker }
+            when {
+                "read=false" in query -> history.take(1)
+                "sort_dir=asc" in query -> history.drop(index + 1).take(100)
+                marker == null -> history.takeLast(100).asReversed()
+                else -> history.take(index).takeLast(100).asReversed()
+            }
+        })
+    }
+
+    @Test
+    fun replacingTheCachedRangeDuringLookupCannotAcknowledgeTheNewTail(): Unit = runBlocking {
+        val history = incomingHistory(650)
+        val heads = AtomicInteger()
+        openChat(head = history[99].uuid, unreadTotal = history.size, servePage = { query, marker ->
+            when {
+                "read=false" in query -> {
+                    firstRequest.countDown()
+                    check(returnSuccess.await(15, TimeUnit.SECONDS))
+                    history.take(1)
+                }
+                "sort_dir=asc" in query && marker == "entry-1" -> history.slice(1..100)
+                marker != null -> emptyList()
+                heads.incrementAndGet() == 1 -> history.take(100).asReversed()
+                else -> history.takeLast(100).asReversed()
+            }
+        })
+        try {
+            assertTrue(firstRequest.await(12, TimeUnit.SECONDS))
+            assertTrue(account.repo.loadConversationPage(STREAM, TOPIC) is ApiResult.Success)
+            assertEquals("entry-551", account.repo.conversationHistory(STREAM, TOPIC).first().first().uuid)
+        } finally {
+            returnSuccess.countDown()
+        }
+        compose.waitUntil(12_000) { sentReads().isNotEmpty() }
+        assertTrue("The replacement tail must stay unread: ${sentReads()}", sentReads().none { it >= 551 })
+        compose.waitUntil(7_000) { 1 in sentReads() }
+        awaitRow("entry-1")
+    }
+
+    @Test
+    fun concurrentTailRefreshCannotStrandTheOpeningUnreadLookup(): Unit = runBlocking {
+        openLongHistory(blockFirstPage = true)
+        try {
+            assertTrue(firstRequest.await(12, TimeUnit.SECONDS))
+            assertTrue(account.repo.loadConversationPage(STREAM, TOPIC) is ApiResult.Success)
+        } finally {
+            returnSuccess.countDown()
+        }
+        compose.waitUntil(12_000) { 1 in sentReads() }
+        awaitRow("entry-1")
+        assertTrue(sentReads().none { it >= 551 })
+    }
+
+    @Test
+    fun closingAndReopeningOfflineKeepsTheGapOutOfTheConversation(): Unit = runBlocking {
+        openLongHistory()
+        compose.waitUntil(12_000) { 1 in sentReads() }
+        withContext(Dispatchers.Main) { chat.onChatClosed() }
+        val nextOwner = Any()
+        account.repo.openConversation(nextOwner, STREAM, TOPIC)
+        try {
+            // Observe the cached history before any network response on the next visit.
+            val cached = account.repo.conversationHistory(STREAM, TOPIC).first()
+            assertEquals("entry-1", cached.first().uuid)
+            assertEquals("entry-101", cached.last().uuid)
+        } finally {
+            account.repo.closeConversation(nextOwner)
+        }
+    }
+
+    @Test
+    fun cursorRecoveryKeepsTheOpenUnreadWindowInsteadOfAcknowledgingTheTail(): Unit = runBlocking {
+        openLongHistory()
+        compose.waitUntil(12_000) { 1 in sentReads() }
+        val recovered = account.repo.loadConversationPage(STREAM, TOPIC, recovering = true)
+        assertTrue(recovered is ApiResult.Success)
+        val visibleHistory = account.repo.conversationHistory(STREAM, TOPIC).first()
+        assertEquals("entry-1", visibleHistory.first().uuid)
+        assertEquals("entry-101", visibleHistory.last().uuid)
+        awaitRow("entry-1")
+        assertTrue(sentReads().none { it >= 551 })
+    }
+
+    @Test
+    fun ordinaryOpenCanPageForwardFromAnUnreadOlderThanFivePages(): Unit = runBlocking {
+        val queries = ConcurrentLinkedQueue<List<String>>()
+        openLongHistory(queries)
+        compose.waitUntil(12_000) { 1 in sentReads() }
+        awaitRow("entry-1")
+        assertTrue(queries.any { it.containsAll(listOf("read=false", "is_own=false", "sort_dir=asc", "page_limit=1")) })
+        assertTrue(queries.any { "sort_dir=asc" in it && "page_marker=entry-1" in it && "read=false" !in it })
+        val list = hasScrollToIndexAction() and hasAnyDescendant(hasTestTag("chat-message-entry-1"))
+        compose.onNode(list).performScrollToIndex(96)
+        compose.waitUntil(10_000) { queries.any { "sort_dir=asc" in it && "page_marker=entry-101" in it } }
+        withTimeout(10_000) {
+            account.repo.conversationHistory(STREAM, TOPIC).first { it.lastOrNull()?.uuid == "entry-201" }
+        }
+        assertTrue("No acknowledgement across the gap", sentReads().none { it == 50 || it >= 201 })
+        assertTrue(readPaths.none { it.contains("read_up_to") })
+    }
+
+    private fun displayed(): Set<Int> = (1..30).filter { number ->
+        compose.onNodeWithTag("chat-message-entry-$number").isDisplayed()
+    }.toSortedSet()
+
+    private fun incomingHistory(count: Int = 30): List<MessageResponse> {
+        val base = Instant.parse(TIMESTAMP)
+        return (1..count).map { number ->
+            message("entry-$number", base.plusSeconds(number.toLong()).toString())
+                .copy(authorUuid = "other", read = false)
+        }
+    }
+
+    private fun sentReads(): Set<Int> = readPaths.mapNotNull {
+        it.substringBefore("/actions/").substringAfterLast("entry-").toIntOrNull()
+    }.toSortedSet()
+
+    private suspend fun checkVisibleReads(total: Int, previous: Set<Int> = emptySet()): Set<Int> {
+        compose.waitUntil(10_000) { readPaths.isNotEmpty() }
+        compose.waitForIdle()
+        val visible = displayed()
+        assertTrue(visible.isNotEmpty())
+        // The last bubble can be clipped by the composer. It only qualifies once its bottom appears.
+        compose.waitUntil(10_000) { sentReads().containsAll(visible - visible.max()) }
+        val sent = sentReads()
+        assertTrue("Unexpected receipts $sent for $visible", (previous + visible).containsAll(sent))
+        assertTrue(readPaths.none { it.contains("read_up_to") || !it.contains("/messages/") })
+        withTimeout(10_000) {
+            account.repo.topics.first { it.single().unreadCount == total - sentReads().size }
+        }
+        return visible
+    }
+
     private fun topic(lastId: String?) =
         TopicsResponseData(TOPIC, "Topic", 0, STREAM, TIMESTAMP, 0, 0, false, true, lastId, "follow").toUio()
 
@@ -398,9 +681,11 @@ class ChatHistoryLoadingUiTest {
         refreshed: List<MessageResponse> = emptyList(),
         firstUnread: String? = null,
         head: String? = null,
+        unreadTotal: Int = 1,
         delayRead: Boolean = false,
         failFirstRead: Boolean = false,
         failFirstBackfill: Boolean = false,
+        servePage: ((List<String>, String?) -> List<MessageResponse>)? = null,
         respond: ((marker: String?) -> List<MessageResponse>)? = null,
     ) {
         server = LoopbackWorkspaceServer { request ->
@@ -425,6 +710,7 @@ class ChatHistoryLoadingUiTest {
             when {
                 request.method != "GET" || !request.path.endsWith("/messages/") -> LoopbackWorkspaceServer.Response("{}")
                 "topic_uuid=$TOPIC" !in query -> LoopbackWorkspaceServer.Response("[]")
+                servePage != null -> LoopbackWorkspaceServer.Response(Json.encodeToString(servePage(query, marker)))
                 respond != null -> {
                     if (marker == null) historyRequests.incrementAndGet() else pageMarkers.add(marker)
                     if (failFirstBackfill && marker != null && pageMarkers.size == 1) {
@@ -455,10 +741,10 @@ class ChatHistoryLoadingUiTest {
         account.repo.updateCurrentUser(owner)
         account.repo.setInitialUsers(listOf(owner))
         account.repo.setInitialStreams(listOf(
-            Stream(STREAM, 1, 1, 0, TIMESTAMP, "Channel", false, 0, defaultTopicUuid = TOPIC,
+            Stream(STREAM, unreadTotal, unreadTotal, 0, TIMESTAMP, "Channel", false, 0, defaultTopicUuid = TOPIC,
                 notificationMode = "all_messages").toUio(),
         ))
-        account.repo.setInitialTopics(listOf(topic(head).copy(unreadCount = 1, activeUnreadCount = 1)))
+        account.repo.setInitialTopics(listOf(topic(head).copy(unreadCount = unreadTotal, activeUnreadCount = unreadTotal)))
         account.repo.addMessages(cached.map { it.toUio() })
         chat = withContext(Dispatchers.Main) {
             ChatDialogViewModel(account.api, account.user, "Channel", STREAM, "Topic", TOPIC, false,

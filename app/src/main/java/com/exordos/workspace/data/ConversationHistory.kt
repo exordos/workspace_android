@@ -25,9 +25,13 @@ internal fun orderedHistory(
     messages: List<MessageUIO>,
     lowerBound: MessagePosition? = null,
     pending: Set<String> = emptySet(),
+    upperBound: MessagePosition? = null,
 ): List<MessageUIO> = messages.distinctBy { it.uuid }
     .map { it.position() to it }
-    .filter { (position, _) -> lowerBound == null || position >= lowerBound || position.uuid in pending }
+    .filter { (position, _) ->
+        position.uuid in pending || (lowerBound == null || position >= lowerBound) &&
+            (upperBound == null || position <= upperBound)
+    }
     .sortedBy { it.first }
     .map { it.second }
 
@@ -51,8 +55,8 @@ internal fun missingFromHead(
 }
 
 /**
- * Only rows reached by paging from the head are contiguous. Older, disconnected Room
- * rows remain cached until the marker reaches them. A short page ends this walk.
+ * Keep a single contiguous range around the head or a distant unread message.
+ * Room may also contain disconnected pages outside either boundary.
  */
 internal data class HistoryWindow(
     val validatedAt: Long? = null,
@@ -60,7 +64,21 @@ internal data class HistoryWindow(
     val oldest: MessagePosition? = null,
     val endReached: Boolean = false,
     val lowerBound: MessagePosition? = null,
+    // A distant unread page must not be joined to the newest page across a gap.
+    val upperBound: MessagePosition? = null,
 ) {
+    fun afterForwardPage(page: List<MessageUIO>, limit: Int, anchor: MessageUIO?): HistoryWindow {
+        val start = anchor?.position()
+        val last = page.maxOfOrNull { it.position() }
+        val more = last != null && page.size >= limit && (newest == null || last < newest)
+        return copy(
+            oldest = start ?: oldest,
+            lowerBound = start ?: lowerBound,
+            endReached = start == null && endReached,
+            upperBound = last.takeIf { more },
+        )
+    }
+
     fun unreadMarker(pagesLoaded: Int): String? =
         if (endReached || pagesLoaded >= MAX_UNREAD_BACKFILL_PAGES) null else oldest?.uuid
 
@@ -78,11 +96,18 @@ internal data class HistoryWindow(
         val last = positions.maxOrNull()
         val short = page.size < pageLimit
         if (marker == null) {
+            // Keep both bounds on an offline reopen. A fresh head on the next visit
+            // can replace them atomically, before the new opening lookup runs.
+            if (upperBound != null) {
+                if (first == null) return this
+                if (validatedAt == null) return HistoryWindow(now, last, first, short, lowerBound = first)
+                if (first > upperBound) return copy(validatedAt = now, newest = last)
+            }
             // A revalidation which overlaps our previous head must not collapse a
             // manually scrolled history or discard a previously established end.
             if (!short && first != null && newest != null && first <= newest &&
                 last != null && oldest != null && last >= oldest) {
-                return copy(validatedAt = now, newest = last, oldest = minOf(first, oldest),
+                return copy(validatedAt = now, newest = last, upperBound = null, oldest = minOf(first, oldest),
                     lowerBound = lowerBound?.let { minOf(first, it) })
             }
             return HistoryWindow(now, last, first, short, lowerBound = first.takeUnless { short })
@@ -96,11 +121,16 @@ internal data class HistoryWindow(
     }
 }
 
+internal enum class HistoryPage { HISTORY, FIRST_UNREAD, FIRST_MENTION, NEWER }
+
 internal typealias HistoryResult = ApiResult<List<MessageUIO>, ApiError>
 
 /** Each repository owns its requests. A cancelled screen must not cancel another reader. */
 internal class HistoryRequests(private val scope: CoroutineScope) {
-    data class Key(val topic: String, val marker: String?, val generation: Long, val recovery: Boolean)
+    data class Key(
+        val topic: String, val marker: String?, val generation: Long, val recovery: Boolean,
+        val page: HistoryPage = HistoryPage.HISTORY,
+    )
     private class Request(val result: Deferred<HistoryResult>, var readers: Int = 0)
     private val active = mutableMapOf<Key, Request>()
 

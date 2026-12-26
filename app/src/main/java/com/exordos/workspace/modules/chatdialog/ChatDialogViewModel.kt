@@ -44,6 +44,8 @@ import java.security.MessageDigest
 import com.exordos.workspace.UserViewModel
 import com.exordos.workspace.data.EventsRepository
 import com.exordos.workspace.data.EventsRepositoryStore
+import com.exordos.workspace.data.HistoryPage
+import com.exordos.workspace.data.HistoryResult
 import com.exordos.workspace.data.ServerConfig
 import com.exordos.workspace.data.remote.ApiError
 import com.exordos.workspace.data.remote.ApiResult
@@ -385,7 +387,9 @@ class ChatDialogViewModel(
     private var historyLoadJob: Job? = null
 
     private var headObserver: Job? = null
-    private var unreadJumpPending = firstUnreadMessageUuid != null
+    private var opening = true
+    private var retryNewer = false
+    val hasNewerMessages: Boolean get() = repo.historyWindow(chatId, topicUuid).upperBound != null
     private var headAtRequest: String? = null
     private var retryAnchor: MessageUIO? = null
 
@@ -397,7 +401,7 @@ class ChatDialogViewModel(
             launch {
                 repo.historyRefreshed.collect { key ->
                     if (key == "$chatId.$topicUuid" && historyQueryState.value is QueryState.Error && retryAnchor == null) {
-                        if (unreadJumpPending) loadHistoryIfNeeded(force = true)
+                        if (opening || retryNewer) retryHistoryLoad()
                         else _historyQueryState.value = QueryState.Success
                     }
                 }
@@ -407,7 +411,7 @@ class ChatDialogViewModel(
                 // A topic notification often precedes the corresponding message frame.
                 delay(250)
                 historyLoadJob?.join()
-                if (head != headAtRequest && topicMessages.first().none { it.uuid == head }) {
+                if (!hasNewerMessages && head != headAtRequest && topicMessages.first().none { it.uuid == head }) {
                     loadHistoryIfNeeded(force = true)
                 }
             }
@@ -420,6 +424,9 @@ class ChatDialogViewModel(
 
     fun onChatClosed() {
         repo.closeConversation(conversationOwner)
+        opening = true
+        disableAutoScroll()
+        _historyQueryState.value = QueryState.Loading
         keyRequestResolver.reset()
         headObserver?.cancel()
         headObserver = null
@@ -429,8 +436,11 @@ class ChatDialogViewModel(
 
     fun retryHistoryLoad() {
         val anchor = retryAnchor
-        if (anchor == null) loadHistoryIfNeeded(force = true)
-        else viewModelScope.launch { loadNextMessages(anchor) }
+        when {
+            retryNewer -> viewModelScope.launch { loadNewerMessages() }
+            anchor != null -> viewModelScope.launch { loadNextMessages(anchor) }
+            else -> loadHistoryIfNeeded(force = true)
+        }
     }
 
     private fun loadHistoryIfNeeded(force: Boolean = false) {
@@ -439,13 +449,13 @@ class ChatDialogViewModel(
             val head = topicHead.first()
             val cached = topicMessages.first()
             val missingAnchor = firstUnreadMessageUuid != null && cached.none { it.uuid == firstUnreadMessageUuid }
-            val missingHead = head != null && cached.none { it.uuid == head }
+            val missingHead = !hasNewerMessages && head != null && cached.none { it.uuid == head }
             val window = repo.historyWindow(chatId, topicUuid)
             if (force || window.needsLatest(SystemClock.elapsedRealtime(),
                     repo.isConversationStale(chatId, topicUuid), missingAnchor, missingHead)) {
                 loadLatestMessages()
             } else {
-                _historyQueryState.value = QueryState.Success
+                finishHistoryLoad(ApiResult.Success(cached))
             }
         }
     }
@@ -480,12 +490,14 @@ class ChatDialogViewModel(
 
     fun initialMessageIndex(messages: List<MessageUIO>): Int =
         initialChatMessageIndex(messages, firstUnreadMessageUuid) { message ->
+            // The chat list includes passive unread rows. Inbox targets retain their notification policy.
+            if (firstUnreadMessageUuid == null) return@initialChatMessageIndex true
             val streamMode = stream.value?.notificationMode ?: "all_messages"
             val topicMode = topics.value.firstOrNull { it.uuid == topicUuid }?.notificationMode ?: "default"
             message.isActiveUnread(streamMode, topicMode)
         }
 
-    var shouldScrollToBottom: Boolean = firstUnreadMessageUuid == null
+    var shouldScrollToBottom: Boolean = false
 
     fun addUri(newUri: Uri, fileName: String, type: String) {
         val attachedUri = AttachedUri(newUri, fileName, type)
@@ -832,32 +844,55 @@ class ChatDialogViewModel(
         retryAnchor = null
         _historyQueryState.value = QueryState.Loading
         headAtRequest = topicHead.first()
-        var response = repo.loadConversationPage(chatId, topicUuid)
-        // Inbox navigation can carry an anchor which has moved behind a full page.
-        // Ordinary opens never walk older pages on their own.
-        if (unreadJumpPending) {
-            var backfilled = 0
-            while (response is ApiResult.Success) {
-                val marker = repo.historyWindow(chatId, topicUuid).unreadMarker(backfilled) ?: break
-                if (topicMessages.first().any { it.uuid == firstUnreadMessageUuid }) break
-                response = repo.loadConversationPage(chatId, topicUuid, pageMarker = marker)
-                backfilled++
+        finishHistoryLoad(repo.loadConversationPage(chatId, topicUuid))
+    }
+
+    private suspend fun finishHistoryLoad(latest: HistoryResult) {
+        var response = latest
+        if (opening && latest is ApiResult.Success) {
+            val window = repo.historyWindow(chatId, topicUuid)
+            if (firstUnreadMessageUuid == null) {
+                if (!window.endReached) {
+                    response = repo.loadConversationPage(chatId, topicUuid, page = HistoryPage.FIRST_UNREAD)
+                }
+            } else {
+                // A notification or Inbox may specify a message behind the latest page.
+                var backfilled = 0
+                while (response is ApiResult.Success) {
+                    val marker = repo.historyWindow(chatId, topicUuid).unreadMarker(backfilled) ?: break
+                    if (topicMessages.first().any { it.uuid == firstUnreadMessageUuid }) break
+                    response = repo.loadConversationPage(chatId, topicUuid, pageMarker = marker)
+                    backfilled++
+                }
             }
             if (response is ApiResult.Success) {
-                // Room can commit an older page before the presentation collector sees it.
-                // Keep the initial scroll and read receipts behind that projection. If the
-                // target disappears in the meantime, allow the normal unread fallback.
-                combine(topicMessages, streamTopicMessages) { rows, rendered ->
-                    rows.none { it.uuid == firstUnreadMessageUuid } ||
-                        rendered["$chatId.$topicUuid"].orEmpty().any { it.uuid == firstUnreadMessageUuid }
+                // Do not let a cached tail win the initial scroll while the new Room snapshot
+                // or its pending-read overlay is still on the way to the UI.
+                combine(topicMessages, repo.pendingReads, streamTopicMessages) { rows, pending, rendered ->
+                    val shown = rendered["$chatId.$topicUuid"].orEmpty()
+                    rows.size == shown.size && rows.indices.all { i ->
+                        rows[i].uuid == shown[i].uuid && (rows[i].read || rows[i].uuid in pending) == shown[i].read
+                    }
                 }.first { it }
-                unreadJumpPending = false
+                opening = false
             }
         }
         _historyQueryState.value = when (response) {
             is ApiResult.Error -> if (response.error.code == "HISTORY_RESPONSE_OBSOLETE") QueryState.Idle
                 else QueryState.Error(response.error.message)
             is ApiResult.Success -> QueryState.Success
+        }
+    }
+
+    suspend fun loadNewerMessages() {
+        val marker = repo.historyWindow(chatId, topicUuid).upperBound?.uuid ?: return
+        val response = repo.loadConversationPage(chatId, topicUuid, marker, page = HistoryPage.NEWER)
+        if (response is ApiResult.Error && response.error.code != "HISTORY_RESPONSE_OBSOLETE") {
+            retryNewer = true
+            _historyQueryState.value = QueryState.Error(response.error.message)
+        } else if (retryNewer) {
+            retryNewer = false
+            _historyQueryState.value = QueryState.Success
         }
     }
 
@@ -1146,6 +1181,6 @@ class AttachmentStorage(
 internal class VisibleReadAttempts {
     private val attempted = mutableSetOf<String>()
 
-    fun settled(previous: Set<String>, current: Set<String>, scrolling: Boolean): List<String> =
-        if (scrolling || previous != current) emptyList() else current.filter { attempted.add(it) }
+    fun settled(previous: Set<String>, current: Set<String>): List<String> =
+        current.filter { it in previous && attempted.add(it) }
 }
