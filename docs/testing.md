@@ -162,6 +162,10 @@ trailing newline and must not break formatting checks on source files.
    test clock, check that opening a topic removes the chat list within
    150 ms. On return, check that the conversation is gone and the same
    topic panel is back in place within 150 ms.
+   In a custom folder, use Android Back twice to go from a conversation
+   through topics to channels. Verify that the folder stays selected and
+   the channel can be reopened. Repeat with the toolbar arrows. With the
+   new topic form open, the first Back should dismiss only the form.
    Send a message at the bottom of a full conversation. Delay confirmation,
    return a different ID and check the previous row and the sent bubble on
    successive frames. Only one copy of the message should be visible.

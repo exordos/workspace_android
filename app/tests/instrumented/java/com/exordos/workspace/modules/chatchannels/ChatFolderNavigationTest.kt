@@ -25,6 +25,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.navigation.compose.rememberNavController
 import androidx.test.espresso.Espresso.onView
+import androidx.test.espresso.Espresso.pressBack
 import androidx.test.espresso.action.Tap
 import androidx.test.espresso.assertion.ViewAssertions.matches
 import androidx.test.espresso.matcher.ViewMatchers.isCompletelyDisplayed
@@ -170,6 +171,58 @@ class ChatFolderNavigationTest {
         } finally {
             instrumentation.removeMonitor(monitor)
         }
+    }
+
+    @Test fun systemBackFromTopicsReturnsToChannelsInTheSelectedFolder() {
+        openChat(withNavigation = true)
+        compose.onNodeWithText(workTab).performClick()
+        assertFolder("work", workTab)
+        compose.onNodeWithText("Work channel").performClick()
+        val topic = compose.onNodeWithTag("messenger-topic-topic")
+        topic.assertIsDisplayed().performClick()
+        compose.onNodeWithTag("conversation-back-action").assertIsDisplayed()
+
+        pressBack()
+        topic.assertIsDisplayed()
+        pressBack()
+
+        compose.onNodeWithTag("messenger-topics-panel").assertDoesNotExist()
+        assertFolder("work", workTab)
+        compose.onNodeWithText("Work channel").assertIsDisplayed().performClick()
+        topic.assertIsDisplayed()
+    }
+
+    @Test fun backClosesTopicCreationBeforeReturningToChannels() {
+        openChat(withNavigation = true)
+        compose.onNodeWithText("Work channel").performClick()
+        compose.onNodeWithText("+ Новая тема").performClick()
+        val title = compose.onNodeWithText("Название темы")
+        title.assertIsDisplayed()
+
+        pressBack()
+
+        title.assertDoesNotExist()
+        compose.onNodeWithTag("messenger-topic-topic").assertIsDisplayed()
+        pressBack()
+        compose.onNodeWithTag("messenger-topics-panel").assertDoesNotExist()
+        general.assertIsDisplayed()
+    }
+
+    @Test fun toolbarBackReturnsFromConversationThroughTopicsToChannels() {
+        openChat(withNavigation = true)
+        val back = compose.onNodeWithTag("topics-back-action")
+        back.assertDoesNotExist()
+        compose.onNodeWithText("Work channel").performClick()
+        val topic = compose.onNodeWithTag("messenger-topic-topic")
+        topic.assertIsDisplayed().performClick()
+        compose.onNodeWithTag("conversation-back-action").assertIsDisplayed().performClick()
+        topic.assertIsDisplayed()
+
+        back.assertIsDisplayed().performClick()
+
+        compose.onNodeWithTag("messenger-topics-panel").assertDoesNotExist()
+        back.assertDoesNotExist()
+        general.assertIsDisplayed()
     }
 
     @Test fun quickReturnAndLeftSwipeKeepUnreadChatTopicsVisible() {

@@ -51,8 +51,9 @@ Opening a conversation from the chat list and returning to it both use an
 80 ms fade. The selected chat’s topic panel returns in place without
 repeating its entrance animation. Returning to Inbox, Drafts or Mentions
 keeps the 180 ms fade.
-Swipe the panel right to dismiss it. A left swipe during dismissal brings the
-same topics back.
+From the topics panel, use Android Back, tap the back arrow or swipe right
+to return to the channel list in the same folder. A left swipe during
+dismissal brings the same topics back.
 
 The badge shows the active count, or the passive count in gray when there
 are no active messages. A muted channel can have exceptions for a topic's
