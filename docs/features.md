@@ -43,6 +43,9 @@ Search and the share picker show matching destinations without collapsing
 them. Otherwise, fully muted chats and channels inactive for 180 days can be
 expanded below the list. Pins and the current conversation stay visible.
 A direct conversation stays visible regardless of age unless fully muted.
+Tapping the last message, including a link, has the same effect as tapping
+the row. A chat row shows its topics and a topic row opens the conversation.
+Links are active inside the conversation.
 Expand the topic preview to see more open topics and then completed topics.
 Opening a conversation from the chat list and returning to it both use an
 80 ms fade. The selected chat’s topic panel returns in place without

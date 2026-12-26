@@ -1,5 +1,9 @@
 package com.exordos.workspace.modules.chatchannels
 
+import android.app.Activity
+import android.app.Instrumentation.ActivityResult
+import android.content.Intent
+import android.content.IntentFilter
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.assertTextEquals
@@ -20,7 +24,13 @@ import androidx.compose.ui.test.swipeUp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.navigation.compose.rememberNavController
+import androidx.test.espresso.Espresso.onView
+import androidx.test.espresso.action.Tap
+import androidx.test.espresso.assertion.ViewAssertions.matches
+import androidx.test.espresso.matcher.ViewMatchers.isCompletelyDisplayed
+import androidx.test.espresso.matcher.ViewMatchers.withText
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import com.exordos.workspace.ChatNavigation
 import com.exordos.workspace.LocalBottomBarVisible
 import com.exordos.workspace.R
@@ -28,6 +38,7 @@ import com.exordos.workspace.UserState
 import com.exordos.workspace.data.ChatSortMode
 import com.exordos.workspace.data.remote.dto.MessageResponse
 import com.exordos.workspace.data.remote.dto.MessageResponsePayload
+import com.exordos.workspace.data.uio.toLastMessageUIO
 import com.exordos.workspace.data.uio.toUio
 import com.exordos.workspace.data.WorkspaceDateTime
 import com.exordos.workspace.data.uio.FolderItemUIO
@@ -35,6 +46,7 @@ import com.exordos.workspace.data.uio.TopicUIO
 import com.exordos.workspace.data.uio.FolderUIO
 import com.exordos.workspace.fixtures.LoopbackWorkspaceServer
 import com.exordos.workspace.fixtures.WorkspaceTestAccount
+import com.exordos.workspace.fixtures.touchWord
 import com.exordos.workspace.modules.chooseserver.QueryState
 import com.exordos.workspace.ui.theme.WokspaceTheme
 import java.util.concurrent.CountDownLatch
@@ -95,6 +107,69 @@ class ChatFolderNavigationTest {
         repo.markVisibleRead("work-channel", "topic", setOf("read-now"))
         compose.waitUntil(5_000) { badges("4") }
         assertEquals(setOf("read-now"), runBlocking { repo.pendingReads.first() })
+    }
+
+    @Test fun tappingChannelPreviewLinkOpensTopics() {
+        openChat(withNavigation = true)
+        showPreview("[Website](https://example.invalid/channel)", inTopic = false)
+        tapPreview("Website")
+        compose.onNodeWithTag("messenger-topic-topic").assertIsDisplayed()
+    }
+
+    @Test fun tappingTopicPreviewLinkOpensConversation() {
+        openChat(withNavigation = true)
+        showPreview("[Website](https://example.invalid/topic)", inTopic = true)
+        compose.onNodeWithText("Work channel").performClick()
+        tapPreview("Website")
+        compose.onNodeWithTag("conversation-back-action").assertIsDisplayed()
+    }
+
+    @Test fun tappingPlainPreviewTextOpensBothRows() {
+        openChat(withNavigation = true)
+        showPreview("Channel preview", inTopic = false)
+        showPreview("Topic preview", inTopic = true)
+        tapPreview("Channel preview")
+        tapPreview("Topic preview")
+        compose.onNodeWithTag("conversation-back-action").assertIsDisplayed()
+    }
+
+    @Test fun tappingBareUrlAndMentionFollowsRowNavigation() {
+        openChat(withNavigation = true)
+        showPreview("https://example.org", inTopic = false)
+        showPreview("[Alice](urn:user:alice)", inTopic = true)
+        tapPreview("https://example.org")
+        tapPreview("Alice")
+        compose.onNodeWithTag("conversation-back-action").assertIsDisplayed()
+    }
+
+    private fun showPreview(markdown: String, inTopic: Boolean) = runBlocking {
+        val repo = account.repo
+        val stream = requireNotNull(repo.streamDao.findByUuid("work-channel"))
+        val topic = requireNotNull(repo.topicDao.findByUuid("topic"))
+        val id = if (inTopic) "topic-preview" else "channel-preview"
+        val message = MessageResponse(id, recent, recent, stream.uuid, topic.uuid, "person",
+            "peer", MessageResponsePayload("markdown", markdown), false, emptyMap(), true)
+        repo.addLastMessage(message.toUio().toLastMessageUIO())
+        if (inTopic) repo.updateTopic(topic.copy(lastMessageUuid = id))
+        else repo.updateStream(stream.copy(lastMessageUuid = id))
+    }
+
+    private fun tapPreview(label: String) {
+        val preview = onView(withText(label))
+        compose.waitUntil(5_000) {
+            runCatching { preview.check(matches(isCompletelyDisplayed())) }.isSuccess
+        }
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val monitor = instrumentation.addMonitor(IntentFilter(Intent.ACTION_VIEW).apply {
+            addDataScheme("https")
+            addDataScheme("urn")
+        }, ActivityResult(Activity.RESULT_CANCELED, null), true)
+        try {
+            preview.perform(touchWord(label, Tap.SINGLE))
+            assertEquals("A list preview must not launch its link", 0, monitor.hits)
+        } finally {
+            instrumentation.removeMonitor(monitor)
+        }
     }
 
     @Test fun quickReturnAndLeftSwipeKeepUnreadChatTopicsVisible() {

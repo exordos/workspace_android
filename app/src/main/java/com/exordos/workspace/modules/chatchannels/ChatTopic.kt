@@ -46,7 +46,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
-import dev.jeziellago.compose.markdowntext.MarkdownText
 import kotlinx.coroutines.launch
 import com.exordos.workspace.ChatFlow
 import com.exordos.workspace.data.uio.StreamUIO
@@ -141,15 +140,7 @@ fun ChatTopic(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        MarkdownText(
-                            markdown = lastMessage.description(stringResource(R.string.quote_forwarded_message)),
-                            maxLines = 1,
-                            style = TextStyle(
-                                color = LocalWorkspaceColorsPalette.current.textAdditional50,
-                                fontSize = 12.sp,
-                                fontFamily = InterFontFamily,
-                            ),
-                        )
+                        ChatMessagePreview(lastMessage.description(stringResource(R.string.quote_forwarded_message)))
                     }
                 }
             }
