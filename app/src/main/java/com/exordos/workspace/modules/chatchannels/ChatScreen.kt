@@ -3,6 +3,7 @@ package com.exordos.workspace.modules.chatchannels
 import com.exordos.workspace.R
 
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
@@ -45,6 +46,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -131,6 +133,17 @@ fun ChatScreenContent(
     val additionalQueryState by chatViewModel.additionalQueryState.collectAsStateWithLifecycle()
     val queryState by chatViewModel.queryState.collectAsState()
     val chatToAdd by chatViewModel.chatToAdd.collectAsState()
+    val selectedStream by chatViewModel.currentlySelectedStream.collectAsStateWithLifecycle()
+
+    fun navigateBack() {
+        when {
+            shouldShowCreateTopicView -> chatViewModel.onDismissTopicCreationButtonTap()
+            chatToAdd != null -> chatViewModel.onChatToAddChange(null)
+            else -> chatViewModel.updateSelectedChat(null)
+        }
+    }
+
+    BackHandler(enabled = selectedStream != null, onBack = ::navigateBack)
 
     val backStackEntry by navController.currentBackStackEntryAsState()
     val cameBack = backStackEntry?.savedStateHandle
@@ -233,6 +246,20 @@ fun ChatScreenContent(
                 },
                 expandedHeight = 48.dp,
                 windowInsets = WindowInsets(0, 0, 0, 0),
+                navigationIcon = {
+                    if (selectedStream != null) {
+                        IconButton(
+                            modifier = Modifier.testTag("topics-back-action"),
+                            onClick = ::navigateBack,
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.arrow_back),
+                                contentDescription = "Назад",
+                                tint = LocalWorkspaceColorsPalette.current.textHeaders,
+                            )
+                        }
+                    }
+                },
                 actions = {
                     IconButton(onClick = {
                         navController.navigate(ChatFlow.CreateBase)

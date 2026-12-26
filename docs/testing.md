@@ -38,6 +38,7 @@ This map describes covered contracts; it does not establish full line coverage.
 | Member snapshots, late responses, user search | `StreamMembershipStateTest`, `StreamMembershipInstrumentedTest`, `UserSearchTest` |
 | Ordinary/direct/encrypted stream creation without legacy `source`, canonical key metadata and one selected member | `AddStreamRequestContractTest`, `WorkspaceRequestHttpContractTest#streamCreationUsesSupportedFieldsWithTheProductionJsonConfiguration`, `EncryptedChatRuntimeInstrumentedTest#createEncryptedStreamFinalizesKeyAndInvitationRetryDoesNotCreateAnotherStream` |
 | Chat ordering, completion holds, folder pins, active and gray badges, persisted sort mode | `DesktopSidebarParityTest`, `ActivityTimestampTest`, `ChatFolderNavigationTest`, `SidebarSettingsTest`, `StreamAvatarMigrationTest` |
+| Taps on links and plain text in chat and topic previews follow row navigation without launching a browser. Links in the conversation open normally. | `ChatFolderNavigationTest`, `MessageTextSelectionUiTest` |
 | Delayed receipt, text and call link backgrounds, folder totals, overlapping reads, delayed counts across renames and message deletion, stale catalog, notification changes, refusal and restart | `ChatHistoryLoadingUiTest`, `ReadDeliveryTest`, `ChatFolderNavigationTest` |
 | Active unread, topic overrides, first unread message, folders | `InboxUnreadTest`, `InboxInstrumentedTest`, `NotificationIndicatorRepositoryTest` |
 | Markdown, URNs, links, snapshots, bounded quotes | `UrnParserTest`, `MarkdownAttachmentUrnParsingTest`, `ForwardedQuoteParsingTest`, `MessageQuote*Test`, `ChatHistoryPresentationTest` |
@@ -161,6 +162,10 @@ trailing newline and must not break formatting checks on source files.
    test clock, check that opening a topic removes the chat list within
    150 ms. On return, check that the conversation is gone and the same
    topic panel is back in place within 150 ms.
+   In a custom folder, use Android Back twice to go from a conversation
+   through topics to channels. Verify that the folder stays selected and
+   the channel can be reopened. Repeat with the toolbar arrows. With the
+   new topic form open, the first Back should dismiss only the form.
    Send a message at the bottom of a full conversation. Delay confirmation,
    return a different ID and check the previous row and the sent bubble on
    successive frames. Only one copy of the message should be visible.

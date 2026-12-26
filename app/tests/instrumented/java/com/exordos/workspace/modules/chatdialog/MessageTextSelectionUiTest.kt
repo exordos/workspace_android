@@ -34,8 +34,6 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewModelScope
 import androidx.navigation.compose.rememberNavController
 import androidx.test.espresso.Espresso.onView
-import androidx.test.espresso.action.GeneralClickAction
-import androidx.test.espresso.action.Press
 import androidx.test.espresso.action.Tap
 import androidx.test.espresso.matcher.ViewMatchers.isDisplayed
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -49,6 +47,7 @@ import com.exordos.workspace.data.uio.MessagePayloadUIO
 import com.exordos.workspace.data.uio.toUio
 import com.exordos.workspace.fixtures.LoopbackWorkspaceServer
 import com.exordos.workspace.fixtures.WorkspaceTestAccount
+import com.exordos.workspace.fixtures.touchWord
 import com.exordos.workspace.ui.EnhancedMarkdown
 import com.exordos.workspace.ui.theme.WokspaceTheme
 import java.util.concurrent.atomic.AtomicReference
@@ -383,18 +382,6 @@ class MessageTextSelectionUiTest {
             automation.serviceInfo = service
         }
     }
-
-    private fun touchWord(word: String, tap: Tap) = GeneralClickAction(tap, { view ->
-        val textView = view as TextView
-        val offset = textView.text.toString().indexOf(word) + word.length / 2
-        val layout = textView.layout
-        val line = layout.getLineForOffset(offset)
-        val location = IntArray(2).also(textView::getLocationOnScreen)
-        floatArrayOf(
-            location[0] + textView.totalPaddingLeft + layout.getPrimaryHorizontal(offset) - textView.scrollX,
-            location[1] + textView.totalPaddingTop + (layout.getLineTop(line) + layout.getLineBottom(line)) / 2f - textView.scrollY,
-        )
-    }, Press.FINGER)
 
     private fun body(text: String): Matcher<View> = allOf(isDisplayed(), object : TypeSafeMatcher<View>() {
         override fun describeTo(description: Description) { description.appendText("Markdown TextView containing $text") }

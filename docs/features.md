@@ -43,13 +43,17 @@ Search and the share picker show matching destinations without collapsing
 them. Otherwise, fully muted chats and channels inactive for 180 days can be
 expanded below the list. Pins and the current conversation stay visible.
 A direct conversation stays visible regardless of age unless fully muted.
+Tapping the last message, including a link, has the same effect as tapping
+the row. A chat row shows its topics and a topic row opens the conversation.
+Links are active inside the conversation.
 Expand the topic preview to see more open topics and then completed topics.
 Opening a conversation from the chat list and returning to it both use an
 80 ms fade. The selected chat’s topic panel returns in place without
 repeating its entrance animation. Returning to Inbox, Drafts or Mentions
 keeps the 180 ms fade.
-Swipe the panel right to dismiss it. A left swipe during dismissal brings the
-same topics back.
+From the topics panel, use Android Back, tap the back arrow or swipe right
+to return to the channel list in the same folder. A left swipe during
+dismissal brings the same topics back.
 
 The badge shows the active count, or the passive count in gray when there
 are no active messages. A muted channel can have exceptions for a topic's

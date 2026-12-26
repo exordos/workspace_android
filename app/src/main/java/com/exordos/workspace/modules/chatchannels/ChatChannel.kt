@@ -1,5 +1,7 @@
 package com.exordos.workspace.modules.chatchannels
 
+import android.text.Spannable
+import android.text.style.ClickableSpan
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
@@ -44,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.core.graphics.toColorInt
+import androidx.core.text.getSpans
 import dev.jeziellago.compose.markdowntext.MarkdownText
 import kotlinx.coroutines.launch
 import com.exordos.workspace.data.WorkspaceDateTime
@@ -180,16 +183,7 @@ fun ChatChannel(
                             lastMessage.payload.kind in setOf("key_request", "key_grant", "key_reject", "key_announced") -> lastMessage.description()
                             else -> stringResource(R.string.encrypted_chat_locked)
                         }
-                        MarkdownText(
-                            markdown = previewDescription,
-                            modifier = Modifier.weight(1f),
-                            maxLines = 1,
-                            style = TextStyle(
-                                color = LocalWorkspaceColorsPalette.current.textAdditional50,
-                                fontSize = 12.sp,
-                                fontFamily = InterFontFamily,
-                            ),
-                        )
+                        ChatMessagePreview(previewDescription, Modifier.weight(1f))
                     }
                 }
             }
@@ -293,3 +287,23 @@ fun ChatChannel(
 
 internal fun chatDisplayName(stream: StreamUIO, user: UserUIO?): String =
     user?.takeIf { it.uuid == stream.directUserUuid }?.displayableName()?.takeIf { it.isNotBlank() } ?: stream.name
+
+@Composable
+internal fun ChatMessagePreview(markdown: String, modifier: Modifier = Modifier) {
+    MarkdownText(
+        markdown = markdown,
+        modifier = modifier,
+        maxLines = 1,
+        style = TextStyle(
+            color = LocalWorkspaceColorsPalette.current.textAdditional50,
+            fontSize = 12.sp,
+            fontFamily = InterFontFamily,
+        ),
+        disableLinkMovementMethod = true,
+        afterSetMarkdown = { view ->
+            // The Markdown view also handles ClickableSpan taps directly, outside LinkMovementMethod.
+            val text = view.text as? Spannable ?: return@MarkdownText
+            text.getSpans<ClickableSpan>().forEach(text::removeSpan)
+        },
+    )
+}
