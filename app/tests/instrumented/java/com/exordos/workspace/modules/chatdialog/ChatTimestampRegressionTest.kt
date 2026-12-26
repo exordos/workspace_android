@@ -3,12 +3,18 @@ package com.exordos.workspace.modules.chatdialog
 import com.exordos.workspace.data.SecureTokenStore
 import com.exordos.workspace.data.uio.toUio
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotFocused
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.platform.LocalLocale
 import androidx.lifecycle.viewModelScope
 import androidx.navigation.compose.rememberNavController
@@ -136,13 +142,18 @@ class ChatTimestampRegressionTest {
         showConversation(List(16) { message("row-$it", "2026-10-30T08:39:${10 + it}Z") })
         val previous = compose.onNodeWithTag("chat-message-row-15")
         previous.assertIsDisplayed()
-        compose.onNodeWithTag("message-composer-input").performTextInput("Hello")
+        // Set the draft without opening the IME. This test measures confirmation in a fixed viewport.
+        compose.onNodeWithTag("message-composer-input")
+            .performSemanticsAction(SemanticsActions.SetText) { setText -> assertTrue(setText(AnnotatedString("Hello"))) }
+            .assertTextContains("Hello").assertIsNotFocused()
+        previous.assertIsDisplayed()
         compose.onNodeWithTag("message-composer-send").performClick()
         compose.waitUntil(5_000) { sendRequests.isNotEmpty() }
         val pending = requireNotNull(sendRequests.single().uuid)
-        fun bounds(id: String) = compose.onNodeWithTag("message-bubble-$id", useUnmergedTree = true)
-            .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
-        val initial = bounds(pending)
+        fun bubble(id: String) = compose.onNodeWithTag("message-bubble-$id", useUnmergedTree = true)
+        // The request can reach the server before the pending row has been laid out.
+        compose.waitUntil(5_000) { bubble(pending).isDisplayed() }
+        val initial = bubble(pending).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
         val top = previous.fetchSemanticsNode().positionInRoot.y
         compose.mainClock.autoAdvance = false
         try {
@@ -155,7 +166,7 @@ class ChatTimestampRegressionTest {
         } finally {
             compose.mainClock.autoAdvance = true
         }
-        val confirmed = bounds(CONFIRMED)
+        val confirmed = bubble(CONFIRMED).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
         assertEquals("The bubble shifted after confirmation", initial.left, confirmed.left, 1f)
         assertEquals(initial.top, confirmed.top, 1f)
         assertEquals(initial.bottom, confirmed.bottom, 1f)
