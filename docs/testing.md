@@ -107,6 +107,22 @@ trailing newline and must not break formatting checks on source files.
    Confirm that the second page is requested, the ninth row appears, and
    the hidden last message receives no read acknowledgement. Repeat after
    pausing the activity and failing one read request.
+   Reopen 30 cached messages with a delayed response. Check the first drawn
+   frame for the last message of a read conversation or the oldest unread one.
+   With a final message taller than the viewport, check that its end is visible
+   immediately if read, or its start if unread, even while the response is pending.
+   Repeat with a tall failed send in the outbox. Its end should be visible
+   unless an earlier incoming unread message takes priority.
+   There should be no full-screen loader or jump when the composer appears.
+   Delay channel details with an empty composer and with a multiline draft.
+   Check short and long histories. The draft must stay hidden until the channel
+   arrives, then appear without shifting or covering the last message.
+   Expand a short read message beyond the viewport during refresh. Its end
+   should be visible after refresh if the reader did not scroll.
+   Scroll up before returning the same history and verify the position is preserved.
+   Repeat after scrolling back down slightly. Return older read rows, with
+   and without a newer read row, then finish the unread lookup. Check the
+   same message stays in place after both responses.
    Open an ordinary chat with 30 unread messages. Check that the oldest is
    on screen, then scroll slowly. Compare individual read requests and the
    remaining count with the visible rows. Repeat with a short cache and
