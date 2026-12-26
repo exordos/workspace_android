@@ -443,9 +443,17 @@ class ChatHistoryLoadingUiTest {
 
     @Test
     fun partiallyVisibleMessageHidesItsNotificationWithoutSendingARead(): Unit = runBlocking {
-        val tall = incomingHistory(1).single().copy(payload = MessageResponsePayload("markdown", "Long text\n".repeat(150)))
+        val tall = incomingHistory(1).single().copy(payload = TALL_MARKDOWN)
         openChat(head = tall.uuid) { listOf(tall) }
-        checkNotificationWhileVisible(tall.uuid)
+        checkNotificationWhileVisible(tall.uuid) { assertEndBelowViewport(tall.uuid) }
+    }
+
+    private fun assertEndBelowViewport(id: String) {
+        val row = hasTestTag("chat-message-$id")
+        val message = compose.onNode(row).assertIsDisplayed().getUnclippedBoundsInRoot()
+        val viewport = compose.onNode(hasScrollToIndexAction() and hasAnyDescendant(row)).getUnclippedBoundsInRoot()
+        assertTrue("The message must be taller than the viewport", message.bottom - message.top > viewport.bottom - viewport.top)
+        assertTrue("The end must still be below the viewport", message.bottom > viewport.bottom)
     }
 
     @Test
@@ -502,10 +510,11 @@ class ChatHistoryLoadingUiTest {
     @Test
     fun aMessageTallerThanTheScreenIsReadWhenItsEndAppears(): Unit = runBlocking {
         val history = incomingHistory(2)
-        val tall = history.first().copy(payload = MessageResponsePayload("markdown", "Long text\n".repeat(150)))
+        val tall = history.first().copy(payload = TALL_MARKDOWN)
         openChat(head = history.last().uuid) { listOf(history.last().copy(read = true), tall) }
         awaitRow("entry-1")
         compose.waitForIdle()
+        assertEndBelowViewport(tall.uuid)
         compose.onNodeWithTag("chat-message-entry-2").assertDoesNotExist()
         assertTrue(readPaths.isEmpty())
         val list = hasScrollToIndexAction() and hasAnyDescendant(hasTestTag("chat-message-entry-1"))
@@ -513,6 +522,7 @@ class ChatHistoryLoadingUiTest {
         awaitRow("entry-2")
         compose.waitUntil(7_000) { 1 in sentReads() }
         assertEquals(setOf(1), sentReads())
+        assertTrue(readPaths.all { it.endsWith("/messages/${tall.uuid}/actions/read/invoke") })
     }
 
     private suspend fun openLongHistory(
@@ -765,6 +775,8 @@ class ChatHistoryLoadingUiTest {
     )
 
     private companion object {
+        // A single newline in Markdown can collapse into a space. Force a break on every line.
+        val TALL_MARKDOWN = MessageResponsePayload("markdown", "Long text  \n".repeat(150))
         const val OWNER = "cassi-local-user"
         const val STREAM = "cassi-local-stream"
         const val TOPIC = "cassi-local-topic"
