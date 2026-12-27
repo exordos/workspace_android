@@ -4,10 +4,20 @@ import android.Manifest
 import android.app.NotificationManager
 import android.os.Build
 import android.provider.Settings
+import android.view.ViewTreeObserver
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.platform.ViewRootForTest
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.captureToImage
@@ -27,6 +37,7 @@ import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
+import androidx.core.view.allViews
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.navigation.compose.rememberNavController
@@ -47,6 +58,7 @@ import com.exordos.workspace.data.remote.dto.UserResponseData
 import com.exordos.workspace.data.uio.toUio
 import com.exordos.workspace.fixtures.LoopbackWorkspaceServer
 import com.exordos.workspace.fixtures.WorkspaceTestAccount
+import com.exordos.workspace.modules.chooseserver.QueryState
 import com.exordos.workspace.ui.theme.WokspaceTheme
 import java.time.Instant
 import java.util.UUID
@@ -195,6 +207,239 @@ class ChatHistoryLoadingUiTest {
         compose.onNodeWithTag("chat-history-small-loader").assertDoesNotExist()
         compose.onNodeWithText("Не удалось загрузить сообщения").assertDoesNotExist()
         assertEquals(2, historyRequests.get())
+    }
+
+    @Test
+    fun readHistoryShowsTheLatestMessageFromItsFirstFrame() = checkOpeningFrames(null)
+
+    @Test
+    fun cachedUnreadStartsAtItsTargetFromTheFirstFrame() = checkOpeningFrames(14)
+
+    @Test
+    fun tallReadTailShowsItsEndFromTheFirstFrame() = checkOpeningFrames(null, tallTail = true)
+
+    @Test
+    fun tallUnreadTailStartsAtTheTopWithoutAReceipt() = checkOpeningFrames(30, tallTail = true)
+
+    @Test
+    fun failedTallOutboxMessageShowsItsEndFromTheFirstFrame() =
+        checkOpeningFrames(null, tallTail = true, failedSend = true)
+
+    @Test
+    fun unreadAnchorStillWinsOverAFailedOutboxMessage() =
+        checkOpeningFrames(14, failedSend = true)
+
+    private fun checkOpeningFrames(
+        firstUnread: Int?,
+        tallTail: Boolean = false,
+        failedSend: Boolean = false,
+    ): Unit = runBlocking {
+        val rows = incomingHistory()
+        val history = rows.mapIndexed { index, row ->
+            row.copy(
+                read = firstUnread == null || index + 1 < firstUnread,
+                payload = if (tallTail && index == rows.lastIndex) TALL_MARKDOWN else row.payload,
+            )
+        }
+        val target = firstUnread ?: history.size
+        val confirmed = if (failedSend) history.dropLast(1) else history
+        val frames = mutableListOf<Map<Int, Int>>()
+        var fullLoaderDrawn = false
+        val decor = compose.activity.window.decorView
+        // An idle assertion misses the frame before the initial scroll.
+        val observer = ViewTreeObserver.OnDrawListener {
+            val root = decor.allViews.filterIsInstance<ViewRootForTest>().firstOrNull()
+            val positions = mutableMapOf<Int, Int>()
+            fun visit(node: SemanticsNode) {
+                val tag = node.config.getOrNull(SemanticsProperties.TestTag)
+                if (tag == "chat-history-full-loader") fullLoaderDrawn = true
+                if (tag != null && tag.startsWith("chat-message-entry-")) {
+                    val bounds = node.boundsInRoot
+                    // The clipped top of a tall row stays fixed even as its text scrolls.
+                    if (!bounds.isEmpty) positions[tag.substringAfterLast('-').toInt()] = node.positionInRoot.y.toInt()
+                } else {
+                    node.children.forEach(::visit)
+                }
+            }
+            root?.semanticsOwner?.unmergedRootSemanticsNode?.let(::visit)
+            if (positions.isNotEmpty() && frames.lastOrNull() != positions) frames.add(positions)
+        }
+        compose.runOnUiThread { decor.viewTreeObserver.addOnDrawListener(observer) }
+        try {
+            openChat(
+                cached = confirmed,
+                head = confirmed.last().uuid,
+                unreadTotal = confirmed.count { !it.read },
+                fromExistingWindow = true,
+                failedTail = if (failedSend) history.last() else null,
+            ) {
+                firstRequest.countDown()
+                check(returnSuccess.await(12, TimeUnit.SECONDS))
+                confirmed.asReversed()
+            }
+            assertTrue(firstRequest.await(5, TimeUnit.SECONDS))
+            awaitRow("entry-$target")
+            compose.waitForIdle()
+            if (tallTail) {
+                val row = hasTestTag("chat-message-entry-$target")
+                val message = compose.onNode(row).getUnclippedBoundsInRoot()
+                val viewport = compose.onNode(hasScrollToIndexAction() and hasAnyDescendant(row)).getUnclippedBoundsInRoot()
+                assertTrue(message.bottom - message.top > viewport.bottom - viewport.top)
+                if (firstUnread == null) {
+                    assertTrue("Read tail ends at ${message.bottom}, viewport ends at ${viewport.bottom}",
+                        message.bottom <= viewport.bottom)
+                } else {
+                    assertEquals(viewport.top, message.top)
+                }
+            }
+            assertTrue(readPaths.isEmpty())
+            returnSuccess.countDown()
+            compose.waitUntil(7_000) { chat.historyQueryState.value == QueryState.Success }
+            compose.waitForIdle()
+            awaitRow("entry-$target")
+            if (tallTail) assertTrue(readPaths.isEmpty())
+        } finally {
+            returnSuccess.countDown()
+            compose.runOnUiThread { decor.viewTreeObserver.removeOnDrawListener(observer) }
+        }
+        assertTrue("No drawn message frame", frames.isNotEmpty())
+        assertTrue("Opening entry-$target, full loader=$fullLoaderDrawn, frames=$frames",
+            !fullLoaderDrawn && frames.all { target in it && 1 !in it })
+        assertEquals("Entry-$target moved in $frames", 1, frames.map { it[target] }.distinct().size)
+    }
+
+    @Test
+    fun lateComposerKeepsTheLastMessageInPlace() = checkLateComposer("")
+
+    @Test
+    fun lateComposerWithMultilineDraftKeepsTheLastMessageInPlace() =
+        checkLateComposer("First line\nSecond line\nThird line\nFourth line")
+
+    @Test
+    fun shortHistoryStaysStillWhenTheDraftComposerAppears() =
+        checkLateComposer("First line\nSecond line\nThird line\nFourth line", count = 1)
+
+    private fun checkLateComposer(draft: String, count: Int = 30): Unit = runBlocking {
+        val history = incomingHistory(count).map { it.copy(read = true) }
+        openChat(cached = history, head = history.last().uuid, unreadTotal = 0, deferStream = true,
+            fromExistingWindow = true, composerText = draft) {
+            firstRequest.countDown()
+            check(returnSuccess.await(12, TimeUnit.SECONDS))
+            history.asReversed()
+        }
+        awaitRow("entry-$count")
+        compose.onNodeWithTag("message-composer-input").assertDoesNotExist()
+        val last = compose.onNodeWithTag("chat-message-entry-$count")
+        val before = last.getUnclippedBoundsInRoot().top
+        account.repo.addStream(channel(0))
+        compose.waitUntil(5_000) { compose.onNodeWithTag("message-composer-input").isDisplayed() }
+        last.assertIsDisplayed()
+        assertEquals(draft, chat.mentions.text)
+        assertEquals(before, last.getUnclippedBoundsInRoot().top)
+        val composer = compose.onNodeWithTag("message-composer").getUnclippedBoundsInRoot()
+        val bottom = last.getUnclippedBoundsInRoot().bottom
+        assertTrue("Message ends at $bottom, composer starts at ${composer.top}", bottom <= composer.top)
+        returnSuccess.countDown()
+        compose.waitUntil(7_000) { chat.historyQueryState.value == QueryState.Success }
+        compose.waitForIdle()
+        assertEquals(before, last.getUnclippedBoundsInRoot().top)
+    }
+
+    @Test
+    fun expandedReadMessageFollowsTheTailAfterRefresh(): Unit = runBlocking {
+        val cached = incomingHistory(1).single().copy(read = true)
+        val edited = cached.copy(updatedAt = "2026-12-01T12:01:00Z", payload = TALL_MARKDOWN)
+        openChat(cached = listOf(cached), head = cached.uuid, unreadTotal = 0, fromExistingWindow = true) {
+            firstRequest.countDown()
+            check(returnSuccess.await(12, TimeUnit.SECONDS))
+            listOf(edited)
+        }
+        assertTrue(firstRequest.await(5, TimeUnit.SECONDS))
+        awaitRow(cached.uuid)
+        val row = hasTestTag("chat-message-${cached.uuid}")
+        val message = compose.onNode(row)
+        val list = compose.onNode(hasScrollToIndexAction() and hasAnyDescendant(row))
+        val before = message.getUnclippedBoundsInRoot()
+        assertTrue(before.top > list.getUnclippedBoundsInRoot().top)
+        account.repo.updateMessage(edited.toUio())
+        compose.waitUntil(5_000) {
+            val bounds = message.getUnclippedBoundsInRoot()
+            val viewport = list.getUnclippedBoundsInRoot()
+            bounds.bottom - bounds.top > viewport.bottom - viewport.top
+        }
+        returnSuccess.countDown()
+        compose.waitUntil(7_000) { chat.historyQueryState.value == QueryState.Success }
+        compose.waitForIdle()
+        val end = message.getUnclippedBoundsInRoot().bottom
+        val bottom = list.getUnclippedBoundsInRoot().bottom
+        assertTrue("Expanded read message ends at $end, viewport ends at $bottom", end <= bottom)
+        assertTrue(readPaths.isEmpty())
+    }
+
+    @Test
+    fun identicalRefreshKeepsTheReadersPositionInCachedHistory(): Unit = runBlocking {
+        val history = incomingHistory().map { it.copy(read = true) }
+        openChat(cached = history, head = history.last().uuid, unreadTotal = 0) {
+            firstRequest.countDown()
+            check(returnSuccess.await(12, TimeUnit.SECONDS))
+            history.asReversed()
+        }
+        assertTrue(firstRequest.await(5, TimeUnit.SECONDS))
+        awaitRow("entry-30")
+        val list = hasScrollToIndexAction() and hasAnyDescendant(hasTestTag("chat-message-entry-30"))
+        compose.onNode(list).performScrollToIndex(9)
+        awaitRow("entry-10")
+        val before = displayed()
+        returnSuccess.countDown()
+        compose.waitUntil(7_000) { chat.historyQueryState.value == QueryState.Success }
+        compose.waitForIdle()
+        assertEquals(before, displayed())
+        assertTrue(readPaths.isEmpty())
+    }
+
+    @Test
+    fun olderRowsDuringUnreadLookupKeepTheReadersScroll() = checkScrollDuringLookup(newerReadRow = false)
+
+    @Test
+    fun newerReadRowDuringUnreadLookupKeepsTheReadersScroll() = checkScrollDuringLookup(newerReadRow = true)
+
+    private fun checkScrollDuringLookup(newerReadRow: Boolean): Unit = runBlocking {
+        val rows = incomingHistory(if (newerReadRow) 101 else 100).map { it.copy(read = true) }
+        val cached = rows.take(100).takeLast(30)
+        val history = rows.takeLast(100)
+        openChat(cached = cached, head = cached.last().uuid, unreadTotal = 0, servePage = { query, _ ->
+            if ("read=false" in query) {
+                retryRequest.countDown()
+                check(returnSuccess.await(15, TimeUnit.SECONDS))
+                emptyList()
+            } else {
+                firstRequest.countDown()
+                check(returnFailure.await(15, TimeUnit.SECONDS))
+                history.asReversed()
+            }
+        })
+        assertTrue(firstRequest.await(7, TimeUnit.SECONDS))
+        awaitRow("entry-100")
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(9)
+        awaitRow("entry-80")
+        val anchor = compose.onNodeWithTag("chat-message-entry-84")
+        val start = anchor.getUnclippedBoundsInRoot().top
+        anchor.performTouchInput {
+            swipe(start = center, end = center.copy(y = center.y - 120f), durationMillis = 600)
+        }
+        compose.waitForIdle()
+        val before = anchor.assertIsDisplayed().getUnclippedBoundsInRoot().top
+        assertTrue(before < start)
+        returnFailure.countDown()
+        assertTrue(retryRequest.await(7, TimeUnit.SECONDS))
+        compose.waitUntil(7_000) { chat.streamTopicMessages.value["$STREAM.$TOPIC"]?.size == history.size }
+        compose.waitForIdle()
+        assertEquals(before, anchor.assertIsDisplayed().getUnclippedBoundsInRoot().top)
+        returnSuccess.countDown()
+        compose.waitUntil(7_000) { chat.historyQueryState.value == QueryState.Success }
+        compose.waitForIdle()
+        assertEquals(before, anchor.assertIsDisplayed().getUnclippedBoundsInRoot().top)
+        assertTrue(readPaths.isEmpty())
     }
 
     @Test
@@ -670,6 +915,10 @@ class ChatHistoryLoadingUiTest {
         return visible
     }
 
+    private fun channel(unreadTotal: Int) =
+        Stream(STREAM, unreadTotal, unreadTotal, 0, TIMESTAMP, "Channel", false, 0, defaultTopicUuid = TOPIC,
+            notificationMode = "all_messages").toUio()
+
     private fun topic(lastId: String?) =
         TopicsResponseData(TOPIC, "Topic", 0, STREAM, TIMESTAMP, 0, 0, false, true, lastId, "follow").toUio()
 
@@ -692,6 +941,10 @@ class ChatHistoryLoadingUiTest {
         firstUnread: String? = null,
         head: String? = null,
         unreadTotal: Int = 1,
+        deferStream: Boolean = false,
+        composerText: String = "",
+        fromExistingWindow: Boolean = false,
+        failedTail: MessageResponse? = null,
         delayRead: Boolean = false,
         failFirstRead: Boolean = false,
         failFirstBackfill: Boolean = false,
@@ -699,6 +952,9 @@ class ChatHistoryLoadingUiTest {
         respond: ((marker: String?) -> List<MessageResponse>)? = null,
     ) {
         server = LoopbackWorkspaceServer { request ->
+            if (failedTail != null && request.path.endsWith("/me/")) {
+                return@LoopbackWorkspaceServer LoopbackWorkspaceServer.Response("{}", 503)
+            }
             if ("/files/" in request.path) {
                 downloads.incrementAndGet()
                 return@LoopbackWorkspaceServer LoopbackWorkspaceServer.Response("{}", 503)
@@ -750,23 +1006,36 @@ class ChatHistoryLoadingUiTest {
         account.repo.jitsiServerUrl = "https://meet.example.org"
         account.repo.updateCurrentUser(owner)
         account.repo.setInitialUsers(listOf(owner))
-        account.repo.setInitialStreams(listOf(
-            Stream(STREAM, unreadTotal, unreadTotal, 0, TIMESTAMP, "Channel", false, 0, defaultTopicUuid = TOPIC,
-                notificationMode = "all_messages").toUio(),
-        ))
+        if (!deferStream) account.repo.setInitialStreams(listOf(channel(unreadTotal)))
         account.repo.setInitialTopics(listOf(topic(head).copy(unreadCount = unreadTotal, activeUnreadCount = unreadTotal)))
         account.repo.addMessages(cached.map { it.toUio() })
+        if (failedTail != null) {
+            val own = failedTail.copy(authorUuid = OWNER, isOwn = true, read = false)
+            assertTrue(account.repo.queueText(own.toUio()))
+            account.repo.flushOutbox(finalAttempt = true)
+            assertTrue(account.repo.outbox.value.single().failed)
+        }
         chat = withContext(Dispatchers.Main) {
             ChatDialogViewModel(account.api, account.user, "Channel", STREAM, "Topic", TOPIC, false,
-                account.events, null, AttachmentStorage(account.repo.context, account.api), firstUnread)
+                account.events, null, AttachmentStorage(account.repo.context, account.api), firstUnread).apply {
+                if (composerText.isNotEmpty()) mentions.setText(composerText)
+            }
         }
+        // Frame tests navigate from an existing window like MainActivity, so
+        // the system bar insets are already available when the chat opens.
+        val showChat = mutableStateOf(!fromExistingWindow)
         compose.setContent {
             WokspaceTheme(darkTheme = false, dynamicColor = false) {
                 CompositionLocalProvider(LocalBottomBarVisible provides {}) {
-                    ChatDialogScreen(chat, rememberNavController())
+                    if (showChat.value) {
+                        ChatDialogScreen(chat, rememberNavController())
+                    } else {
+                        Box(Modifier.fillMaxSize().statusBarsPadding())
+                    }
                 }
             }
         }
+        if (fromExistingWindow) compose.runOnIdle { showChat.value = true }
     }
 
     private fun message(id: String, timestamp: String) = MessageResponse(

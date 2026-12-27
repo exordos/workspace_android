@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
@@ -65,6 +64,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -81,6 +81,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalContext
@@ -276,22 +277,52 @@ fun ChatDialogScreen(
         }
     }
     val openingUnread = viewModel.firstUnreadMessageUuid != null
-    // Keep painting Room rows during refresh. A short cached list fitting the screen
-    // does not mean the user has reached the end of the server history.
     val historyReady = historyQueryState == QueryState.Success
+    var cachedPosition by remember(viewModel) { mutableStateOf<Pair<Any, Int>?>(null) }
+    // A bottom-aligned row can move when its content grows without any scrolling.
+    fun scrollPosition() = listState.layoutInfo.visibleItemsInfo.firstOrNull()?.let {
+        it.key to listState.firstVisibleItemScrollOffset
+    }
+    fun readerMoved() = listState.isScrollInProgress || listState.lastScrolledBackward ||
+        listState.lastScrolledForward || (cachedPosition != null && cachedPosition != scrollPosition())
+
+    // A queued send has no read receipt, but it is never an incoming unread.
+    fun opensAtEnd(rows: List<MessageUIO>, index: Int) =
+        index == rows.lastIndex && !viewModel.hasNewerMessages && (rows[index].read || rows[index].isOwn)
+
+    if (!hasDoneInitialScroll && !messages.isNullOrEmpty()) {
+        val index = viewModel.initialMessageIndex(messages)
+        val target = messages[index].uuid
+        var positionedAt by remember(viewModel) { mutableStateOf<String?>(null) }
+        // Position the next measure before the first draw. Keep the reader's scroll
+        // when Room and the server agree, but honor a newly discovered unread anchor.
+        if (target != positionedAt && (historyReady || !openingUnread || target == viewModel.firstUnreadMessageUuid)) {
+            SideEffect {
+                // LazyColumn clamps an offset past the last row to its measured end.
+                // Leave room for viewport arithmetic and start unread rows at the top.
+                val readTail = opensAtEnd(messages, index)
+                if (positionedAt == null || !readTail || !readerMoved()) {
+                    listState.requestScrollToItem(index, scrollOffset = if (readTail) Int.MAX_VALUE / 2 else 0)
+                }
+                positionedAt = target
+            }
+        }
+    }
     LaunchedEffect(messages?.size, messages?.lastOrNull()?.uuid, historyReady) {
         if (messages.isNullOrEmpty()) return@LaunchedEffect
         if (!hasDoneInitialScroll) {
-            val index = viewModel.initialMessageIndex(messages)
-            // Show the cache at its own unread position (or the tail of a read chat).
-            // A missing explicit target still needs backfill. Neither provisional state
-            // may enable receipts or automatic following.
-            if (!historyReady && openingUnread && messages[index].uuid != viewModel.firstUnreadMessageUuid) {
+            if (!historyReady) {
+                // Older pages can restart this effect while the unread lookup is pending.
+                if (cachedPosition == null) {
+                    cachedPosition = snapshotFlow { scrollPosition() }.first { it != null }
+                }
                 return@LaunchedEffect
             }
-            listState.scrollToItem(index)
-            if (!historyReady) return@LaunchedEffect
             withFrameNanos { }
+            // An edit or decryption can push a read tail off screen during refresh.
+            if (opensAtEnd(messages, viewModel.initialMessageIndex(messages)) && !readerMoved()) {
+                viewModel.enableAutoScroll()
+            }
             hasDoneInitialScroll = true
         } else if (viewModel.shouldScrollToBottom && !viewModel.hasNewerMessages) {
             listState.scrollToItem(messages.lastIndex)
@@ -629,7 +660,8 @@ fun ChatDialogScreen(
             ) {
                 when {
                     !hasMessages && isLoading -> {
-                        AnimatedGif(Modifier.size(80.dp).testTag("chat-history-full-loader"))
+                        // Null means Room has not emitted yet. Only an empty snapshot needs a full loader.
+                        if (messages != null) AnimatedGif(Modifier.size(80.dp).testTag("chat-history-full-loader"))
                     }
                     !hasMessages && historyQueryState is QueryState.Error -> {
                         Column(Modifier.fillMaxSize()) {
@@ -712,9 +744,17 @@ fun ChatDialogScreen(
                                 }
                             }
                         }
-                        if (!selectionMode) {
-                            if (stream != null) {
-                                SendMessageView(viewModel, canSend = canSend)
+                        if (!selectionMode && (stream != null || hasMessages)) {
+                            // Measure the real draft at the current width and font scale.
+                            // Until the channel arrives, reserve the space without placing the controls.
+                            val composer = if (stream == null) {
+                                Modifier.clearAndSetSemantics {}.layout { measurable, constraints ->
+                                    val size = measurable.measure(constraints)
+                                    layout(size.width, size.height) {}
+                                }
+                            } else Modifier
+                            Box(composer) {
+                                SendMessageView(viewModel, canSend = stream != null && canSend)
                             }
                         }
                     }
