@@ -54,6 +54,10 @@ class ChatHistoryPresentationTest {
         assertEquals(setOf("other-device"), changedDevice.latestOwnRequestUuids.values.toSet())
         assertTrue(derive(emptyList(), pool = pool, viewer = null).latestOwnRequestUuids.isEmpty())
         assertTrue(derive(emptyList(), pool = pool, encrypted = false).latestOwnRequestUuids.isEmpty())
+        val fragments = derive(emptyList(), pool = pool, encrypted = false,
+            encryption = state.copy(fragmentsOnly = true, currentKeyUuid = null))
+        assertEquals(setOf("own", "other-generation"), fragments.latestOwnRequestUuids.values.toSet())
+        assertFalse(fragments.showInitialKeyRequest)
     }
 
     @Test fun `introduction ignores other viewers devices and generations and respects announcements`() {

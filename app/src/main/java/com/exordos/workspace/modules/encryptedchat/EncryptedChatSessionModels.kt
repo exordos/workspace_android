@@ -19,9 +19,17 @@ data class EncryptedChatAccess(
     val rolesByUser: Map<String, String>,
     val isMember: Boolean = true,
     val encrypted: Boolean = true,
+    val fragmentsOnly: Boolean = false,
 ) {
-    fun canIssue(userUuid: String): Boolean =
+    val usable: Boolean get() = isMember && if (fragmentsOnly) !encrypted && currentKeyUuid.isEmpty()
+        else encrypted && currentKeyUuid.isNotBlank()
+
+    fun member(userUuid: String): Boolean = userUuid == ownerUuid || userUuid in rolesByUser
+
+    fun manager(userUuid: String): Boolean =
         userUuid == ownerUuid || rolesByUser[userUuid] in setOf("owner", "administrator")
+
+    fun canIssue(userUuid: String): Boolean = if (fragmentsOnly) member(userUuid) else manager(userUuid)
 }
 
 /** Wire-only data. Content is always ciphertext for e2ee/key_grant. */
@@ -71,6 +79,7 @@ data class EncryptedChatSessionState(
     val hasCurrentKey: Boolean = false,
     val pending: Boolean = false,
     val canManageKeys: Boolean = false,
+    val fragmentsOnly: Boolean = false,
     val canRotate: Boolean = false,
     val requestStatus: Map<String, EncryptedChatRequestStatus> = emptyMap(),
     val requests: List<EncryptedChatKeyRequest> = emptyList(),

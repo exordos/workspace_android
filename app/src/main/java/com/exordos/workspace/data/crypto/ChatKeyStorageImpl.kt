@@ -115,7 +115,8 @@ internal class ChatKeyStorageImpl(private val records: ChatSecretRecords) : Chat
             validKey(request.keyPair.privateKey)
             require(request.localRequestId.isNotBlank() && request.createdAt >= 0 &&
                 request.requestMessageUuid?.isBlank() != true)
-            require((request.recoveryEnvelope == null) == (request.previousGroupKey == null))
+            // A first fragment grant needs an authentication probe but has no key to replace.
+            require(request.previousGroupKey == null || request.recoveryEnvelope != null)
             request.previousGroupKey?.let(::validKey)
             val id = address.requestId(request.localRequestId)
             if (state.completions.containsKey(id)) return@mutate false

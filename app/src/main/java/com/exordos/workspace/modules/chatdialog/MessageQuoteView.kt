@@ -83,9 +83,10 @@ internal fun SnapshotQuoteView(
     navController: NavHostController,
     quoteNodeBudget: Int,
     visitedQuoteUuids: Set<String> = emptySet(),
+    sourceRow: MessageUIO? = null,
 ) {
     SnapshotQuoteCard(quote.displayName, isOwn) {
-        MessageQuoteContent(quote.text, isOwn, viewModel, navController, visitedQuoteUuids, quoteNodeBudget)
+        MessageQuoteContent(quote.text, isOwn, viewModel, navController, visitedQuoteUuids, quoteNodeBudget, sourceRow)
     }
 }
 
@@ -114,6 +115,7 @@ private fun MessageQuoteContent(
     navController: NavHostController,
     visitedQuoteUuids: Set<String>,
     quoteNodeBudget: Int,
+    sourceRow: MessageUIO? = null,
 ) {
     val elements = remember(content, quoteNodeBudget) {
         budgetMessageQuotes(MarkdownPayloadParser.parse(content), (quoteNodeBudget - 1).coerceAtLeast(0))
@@ -134,15 +136,17 @@ private fun MessageQuoteContent(
                     element.displayName, visitedQuoteUuids, budgeted.quoteBudget, element.text.takeIf { it.isNotEmpty() },
                 )
                 is MessageElement.SnapshotQuote -> SnapshotQuoteView(
-                    element, isOwn, viewModel, navController, budgeted.quoteBudget, visitedQuoteUuids,
+                    element, isOwn, viewModel, navController, budgeted.quoteBudget, visitedQuoteUuids, sourceRow,
                 )
-                is MessageElement.PlainText -> EnhancedMarkdown(
-                    markdown = element.text,
-                    style = TextStyle(color = LocalWorkspaceColorsPalette.current.textHeaders,
-                        fontSize = 14.sp, fontFamily = InterFontFamily),
-                    navController = navController, viewModel = viewModel,
-                    isTextSelectable = true,
-                )
+                is MessageElement.PlainText -> SecretMessageBody(sourceRow, element.text, viewModel) { publicText ->
+                    EnhancedMarkdown(
+                        markdown = publicText,
+                        style = TextStyle(color = LocalWorkspaceColorsPalette.current.textHeaders,
+                            fontSize = 14.sp, fontFamily = InterFontFamily),
+                        navController = navController, viewModel = viewModel,
+                        isTextSelectable = true,
+                    )
+                }
             }
         }
     }

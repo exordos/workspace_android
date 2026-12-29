@@ -106,3 +106,52 @@ local key storage, scoped decryption and the production chat screen.
 
 A debug suite does not establish release/R8 correctness or production Android vitals.
 Release checks and stand acceptance are recorded separately in the task's artifact report.
+
+## Secret fragments in ordinary conversations
+
+In the attachment menu choose **Secret fragment** to wrap selected text or
+insert a pair of local markers. For example, typing `Public :::private::: end`
+protects the middle word. Check the markers before sending. Surrounding text,
+the sender, attachment metadata and uploaded files remain outside this
+encryption. Only typed text is scanned for markers. Generated quote labels
+and attachment filenames keep literal markers. Empty and unfinished pairs
+block sending. To change a secret,
+send a new message. The Android composer does not edit existing secret links.
+
+Android uses a fresh key for each new message. All fragments in that message
+use this key, with independent envelopes from the existing chat crypto provider.
+Only the resulting Markdown goes through the authenticated message transport.
+While the draft stays open, retrying an unchanged send reuses its uploaded
+files, sealed payload and canonical ID. A successful send removes only the
+attachments and unchanged replies submitted with it. Files, replies and edits
+added while waiting stay in the composer.
+The editor markers stay local and bypass the ordinary plaintext outbox.
+
+Tap **Reveal secret** to open a fragment. If the device lacks the key, request it
+for that specific generation. The holder must approve the request. Before
+sharing, verify the person and device. A grant covers **every fragment encrypted
+with that key**, which may include older messages from other clients. Switching
+away hides the revealed text. A fragment typed inside a Markdown quote can be
+opened in that message. Previews, notifications, references to another message
+and forwarded copies use a lock placeholder. Revealed text stays out of stored
+messages. Inline locks preserve formatting in public text. When there are
+several fragments, match each numbered lock to the corresponding reveal button.
+
+The pending request retains the referenced encrypted envelope in local key
+storage, including across restarts. Android checks that the proposed key opens
+that envelope before storing the key or completing the request. A mismatched
+grant leaves the request open. Other holders can still approve it because only
+the recipient device can verify a grant addressed to it. A decline is an
+individual response. Another holder can still approve the same fragment request.
+Whole-chat rejections retain their existing behavior.
+
+The wire reference is a Markdown link to
+`urn:secret:v1:<stream UUID>:<key UUID>:<unpadded base64url envelope>`.
+Android uses the existing stream and key context for authenticated encryption.
+A fragment session does not announce a current key or enable whole-chat
+encryption. Protected conversations retain their own role and rotation rules.
+
+SecretFragmentTest covers parsing, limits and redaction. EncryptedChatSessionTest
+covers explicit grants, membership and isolation across messages. SecretControlUiTest
+checks visibility. EncryptedChatRuntimeInstrumentedTest exercises the actual
+HTTP client, local storage and two independent identities against a loopback peer.

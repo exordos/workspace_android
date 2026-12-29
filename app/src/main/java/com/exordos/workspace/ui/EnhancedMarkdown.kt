@@ -1,5 +1,6 @@
 package com.exordos.workspace.ui
 
+import com.exordos.workspace.data.SecretFragments
 import android.content.Intent
 import android.net.Uri
 import android.text.Spanned
@@ -67,8 +68,9 @@ fun EnhancedMarkdown(
     isTextSelectable: Boolean = false,
 ) {
     val context = LocalContext.current
-    if (MarkdownParser.hasQuotes(markdown)) {
-        val nodes = remember(markdown) { MarkdownParser.parse(markdown) }
+    val safeMarkdown = remember(markdown) { SecretFragments.redact(markdown) }
+    if (MarkdownParser.hasQuotes(safeMarkdown)) {
+        val nodes = remember(safeMarkdown) { MarkdownParser.parse(safeMarkdown) }
         MessageNodes(
             nodes = nodes,
             modifier = modifier,
@@ -80,12 +82,13 @@ fun EnhancedMarkdown(
         )
     } else {
         MarkdownText(
-            markdown = markdown,
+            markdown = safeMarkdown,
             isTextSelectable = isTextSelectable,
             afterSetMarkdown = messageTapListener(),
             style = style,
             onLinkClicked = { url ->
                 when {
+                    url.contains("urn:secret:", ignoreCase = true) -> Unit
                     url.startsWith("urn:user:") -> {
                         val userId = url.removePrefix("urn:user:")
                         val user = viewModel?.getUser(userId)
@@ -244,6 +247,7 @@ private fun MessageNodes(
                     style = style,
                     onLinkClicked = { url ->
                         when {
+                            url.contains("urn:secret:", ignoreCase = true) -> Unit
                             url.startsWith("urn:user:") -> {
                                 val userId = url.removePrefix("urn:user:")
                                 val user = viewModel?.getUser(userId)
@@ -320,6 +324,7 @@ private fun ZulipQuoteBlock(
                 style = headerStyle,
                 onLinkClicked = { url ->
                     when {
+                        url.contains("urn:secret:", ignoreCase = true) -> Unit
                         url.startsWith("urn:user:") -> {
                             val userId = url.removePrefix("urn:user:")
                             val user = viewModel?.getUser(userId)

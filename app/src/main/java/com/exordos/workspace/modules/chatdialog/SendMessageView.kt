@@ -1,5 +1,6 @@
 package com.exordos.workspace.modules.chatdialog
 
+import com.exordos.workspace.data.SecretFragments
 import android.Manifest
 import android.content.Context
 import android.content.Intent
@@ -34,6 +35,7 @@ import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.NavigationBarDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.res.stringResource
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -258,8 +260,14 @@ fun SendMessageView(
                 shouldClose = true,
                 onCloseTap = { viewModel.clearQuotingMessage(currentlyQuotedMessage) }
             ) {
-                ReferenceMessage("Ответить", currentlyQuotedMessage.message.payload.content)
+                ReferenceMessage("Ответить", SecretFragments.redact(currentlyQuotedMessage.message.payload.content))
             }
+        }
+        val composerStream by viewModel.stream.collectAsStateWithLifecycle()
+        val canInsertSecret = viewModel.editingMessage == null && composerStream?.encryption == false
+        if (canInsertSecret && SecretFragments.MARKER in viewModel.mentions.text) {
+            Text(stringResource(if (SecretFragments.validDraft(viewModel.mentions.text)) R.string.secret_hint
+                else R.string.secret_invalid))
         }
         ComposerMentionSuggestions(
             suggestions = mentionSuggestions,
@@ -290,6 +298,10 @@ fun SendMessageView(
                     onImagePicked = { uri -> viewModel.addUri(uri, getFileName(context, uri) ?: "image", "image") },
                     onPhotoTaken = { uri -> viewModel.addUri(uri, getFileName(context, uri) ?: "image.jpg", "image") },
                     onFilePicked = { uri, fileName -> viewModel.addUri(uri, fileName ?: "", "file") },
+                    onSecret = if (canInsertSecret) ({
+                        viewModel.onMentionsChange(wrapSecret(viewModel.mentions.value))
+                        editorFocusRequester.requestFocus()
+                    }) else null,
                 )
             },
         )
@@ -298,6 +310,7 @@ fun SendMessageView(
 
 @Composable
 fun AttachButton(
+    onSecret: (() -> Unit)? = null,
     onImagePicked: (Uri) -> Unit,
     onPhotoTaken: (Uri) -> Unit,
     onFilePicked: (Uri, String?) -> Unit,
@@ -391,6 +404,11 @@ fun AttachButton(
 
                     pickFileLauncher.launch(arrayOf("*/*"))
                 }
+            )
+            if (onSecret != null) DropdownMenuItem(
+                text = { Text(stringResource(R.string.secret_insert)) },
+                modifier = Modifier.testTag("insert-secret"),
+                onClick = { menuExpanded = false; onSecret() },
             )
         }
     }

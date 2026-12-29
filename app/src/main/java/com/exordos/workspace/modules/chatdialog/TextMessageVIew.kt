@@ -318,19 +318,22 @@ fun TextMessageView(
 
                                             is MessageElement.SnapshotQuote -> SnapshotQuoteView(
                                                 element, item.isOwn, viewModel, navController, budgeted.quoteBudget,
+                                                sourceRow = item,
                                             )
 
-                                            is MessageElement.PlainText -> EnhancedMarkdown(
-                                                markdown = element.text,
-                                                style = TextStyle(
-                                                    color = LocalWorkspaceColorsPalette.current.textHeaders,
-                                                    fontSize = 14.sp,
-                                                    fontFamily = InterFontFamily,
-                                                ),
-                                                navController = navController,
-                                                viewModel = viewModel,
-                                                isTextSelectable = true,
-                                            )
+                                            is MessageElement.PlainText -> SecretMessageBody(item, element.text, viewModel) { publicText ->
+                                                EnhancedMarkdown(
+                                                    markdown = publicText,
+                                                    style = TextStyle(
+                                                        color = LocalWorkspaceColorsPalette.current.textHeaders,
+                                                        fontSize = 14.sp,
+                                                        fontFamily = InterFontFamily,
+                                                    ),
+                                                    navController = navController,
+                                                    viewModel = viewModel,
+                                                    isTextSelectable = true,
+                                                )
+                                            }
                                         }
                                     }
                                 }

@@ -1,5 +1,6 @@
 package com.exordos.workspace.modules.chatdialog
 
+import com.exordos.workspace.data.SecretFragments
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
@@ -44,7 +45,7 @@ internal suspend fun materializeExternalMessages(
         require(message.payload.kind == "markdown") { "Сообщение недоступно для пересылки" }
         val author = authorLabel ?: authorName(message.authorUuid)?.trim()?.takeIf { it.isNotEmpty() } ?: message.authorUuid
         val pieces = mutableListOf<String>()
-        for (element in MarkdownPayloadParser.parse(message.payload.content)) {
+        for (element in MarkdownPayloadParser.parse(SecretFragments.redact(message.payload.content))) {
             when (element) {
                 is MessageElement.PlainText -> {
                     require(!MarkdownPayloadParser.hasInvalidAttachmentReference(element.text)) { "Неверная ссылка на вложение" }
@@ -89,7 +90,7 @@ internal suspend fun materializeExternalMessages(
 }
 
 /** Preserve visible text and web links; internal link targets have no meaning outside Workspace. */
-internal fun externalPlainText(markdown: String, workspaceLink: String = "[Workspace link]"): String = markdown
+internal fun externalPlainText(markdown: String, workspaceLink: String = "[Workspace link]"): String = SecretFragments.redact(markdown)
     .replace(Regex("""!?\[((?:\\.|[^\]\\])*)]\(urn:[^)]*\)""")) { it.groupValues[1] }
     .replace(Regex("""urn:[^\s)]+"""), workspaceLink)
 

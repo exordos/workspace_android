@@ -23,6 +23,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import com.exordos.workspace.data.SecretFragments
 import com.exordos.workspace.data.WorkspaceDateTime
 import com.exordos.workspace.data.EventsRepository
 import com.exordos.workspace.data.ConfirmedAccountContext
@@ -77,6 +78,7 @@ class EncryptedChatRuntime internal constructor(
     private val streamBindings = MutableStateFlow<List<StreamBindingUIO>>(emptyList())
     @Volatile private var protectedStreamKnown = false
     @Volatile private var boundGeneration: Long? = null
+    @Volatile private var fragmentGeneration: Long? = null
     private var ownerUuid: String? = null
     @Volatile private var session: EncryptedChatSession? = null
     private var sessionStateJob: Job? = null
@@ -89,14 +91,16 @@ class EncryptedChatRuntime internal constructor(
     private val observer: Job = coroutineScope.launch {
         merge(
             repo.streams.onEach { streams -> stream.value = streams.firstOrNull { it.uuid == streamId } }.map { Unit },
-            repo.currentUser.map { Unit }, storedBindings.onEach { streamBindings.value = it }.map { Unit }, repo.messageDao.observeEncryptedMessages(streamId).map { Unit },
+            repo.currentUser.map { Unit }, storedBindings.onEach { streamBindings.value = it }.map { Unit }, repo.messageDao.observeEncryptedMessages(streamId).onEach { messages ->
+                if (messages.any { it.payload.kind in setOf("key_request", "key_grant", "key_reject") }) protectedStreamKnown = true
+            }.map { Unit },
             user.selectedServer.map { Unit },
             user.accessToken.map { Unit }, repo.verifiedOwnerAuthentication.map { Unit },
             ConfirmedAccountContext.invalidations.map { Unit },
         ).collect {
             if (closed || !isProtectedRuntime()) return@collect
             invalidateIfStale()
-            if (stream.value?.encryption != true) return@collect
+            if (stream.value == null) return@collect
             try { refresh() }
             catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) { report(error) }
@@ -192,14 +196,16 @@ class EncryptedChatRuntime internal constructor(
     private fun currentAccess(scope: EncryptedChatScope): EncryptedChatAccess? {
         if (!boundCurrent() || scope.runtimeGeneration != boundGeneration) return null
         val stream = stream.value ?: return null
-        if (!stream.encryption || stream.currentEncryptionKeyUuid.isNullOrBlank() ||
+        val fragments = fragmentGeneration == scope.runtimeGeneration
+        if (fragments == stream.encryption || (!fragments && stream.currentEncryptionKeyUuid.isNullOrBlank()) ||
             (stream.projectId != null && stream.projectId != scope.projectId) ||
             (stream.userUuid != null && stream.userUuid != scope.userId)) return null
         val bindings = streamBindings.value
         val roles = bindings.associate { it.userUuid to it.role }.toMutableMap()
         if (!rolesLoaded) stream.role?.let { roles[scope.userId] = it }
         val owner = stream.ownerUuid ?: bindings.firstOrNull { it.role == "owner" }?.userUuid ?: ""
-        return EncryptedChatAccess(scope, requireNotNull(stream.currentEncryptionKeyUuid), owner, roles,
+        return EncryptedChatAccess(scope, if (fragments) "" else requireNotNull(stream.currentEncryptionKeyUuid), owner, roles,
+            encrypted = stream.encryption, fragmentsOnly = fragments,
             isMember = owner == scope.userId || !rolesLoaded || bindings.any { it.userUuid == scope.userId })
     }
 
@@ -207,7 +213,7 @@ class EncryptedChatRuntime internal constructor(
         session?.let { requireBound(); return@withLock it }
         if (closed) throw EncryptedChatException(EncryptedChatFailure.STALE)
         val target = stream.value ?: repo.streams.first().firstOrNull { it.uuid == streamId }
-        if (target?.encryption != true) throw EncryptedChatException(EncryptedChatFailure.STALE)
+        if (target == null) throw EncryptedChatException(EncryptedChatFailure.STALE)
         stream.compareAndSet(null, target)
         protectedStreamKnown = true
         val confirmed = confirmedAccountContext(client, repo)
@@ -229,7 +235,10 @@ class EncryptedChatRuntime internal constructor(
         requireBound(confirmed)
         val boundScope = EncryptedChatScope(confirmed.baseUrl, confirmed.projectUuid, confirmed.userUuid,
             generations.incrementAndGet(), device.deviceId, device.deviceName, streamId)
-        withBinding(confirmed) { boundGeneration = boundScope.runtimeGeneration }
+        withBinding(confirmed) {
+            boundGeneration = boundScope.runtimeGeneration
+            fragmentGeneration = boundGeneration.takeUnless { target.encryption }
+        }
         // Fetch participant roles explicitly. Stream role alone cannot authorize another issuer.
         val before = storedBindings.first().associateBy { it.uuid }
         when (val response = client.performRequest(confirmed.pin(StreamBindingsRequest(streamId)), serverId, captured)) {
@@ -321,7 +330,8 @@ class EncryptedChatRuntime internal constructor(
     internal suspend fun refresh(force: Boolean = false) = refreshMutex.withLock {
         val active = readySession()
         requireBound()
-        val messages = wireMessages()
+        val messages = wireMessages().filter { stream.value?.encryption == true ||
+            it.payload.kind in setOf("key_request", "key_grant", "key_reject") }
         val signature = messages.map { it.uuid to it.payload.copy() }
         val revision = active.state.value.keyRevision
         if (!force && rawSignature == signature && presentationRevision == revision) {
@@ -402,6 +412,19 @@ class EncryptedChatRuntime internal constructor(
                     throw EncryptedChatException(EncryptedChatFailure.INVALID_MESSAGE)
                 existing
             } else PreparedSend(topicId, textHash, payload).also { preparedSends[canonical] = it }
+            postPayload(prepared.payload, topicId, canonical, guard).also { preparedSends.remove(canonical) }
+        }
+    }
+
+    internal suspend fun sendFragments(draft: SecretFragments.Draft, canonical: String): MessageUIO = action { active ->
+        val bytes = draft.markdown().toByteArray()
+        val hash = try { MessageDigest.getInstance("SHA-256").digest(bytes) } finally { bytes.fill(0) }
+        val prepared = preparedSends[canonical] ?: PreparedSend(topicId, hash, active.sealFragments(draft)).also {
+            preparedSends[canonical] = it
+        }
+        if (prepared.topicUuid != topicId || !MessageDigest.isEqual(hash, prepared.textHash))
+            throw EncryptedChatException(EncryptedChatFailure.INVALID_MESSAGE)
+        active.sendFragments(prepared.payload) { guard ->
             postPayload(prepared.payload, topicId, canonical, guard).also { preparedSends.remove(canonical) }
         }
     }
@@ -491,7 +514,7 @@ fun MessageUIO.asEncryptedChatWire(projectId: String) = EncryptedChatWireMessage
     EncryptedChatPayload(payload.kind, payload.keyUuid.orEmpty(), payload.content, payload.deviceId, payload.deviceName,
         payload.publicKey, payload.requestMessageUuid, payload.senderDeviceId, payload.recipientDeviceId))
 
-fun EncryptedChatPayload.asMessagePayloadUIO() = MessagePayloadUIO(kind, content, keyUuid, deviceId,
+fun EncryptedChatPayload.asMessagePayloadUIO() = MessagePayloadUIO(kind, content, keyUuid.takeUnless { kind == "markdown" }, deviceId,
     deviceName, publicKey, requestMessageUuid, senderDeviceId, recipientDeviceId)
 
 /** Backend v2_store uses UUIDv5(topic UUID, canonical UUID's standard string). */

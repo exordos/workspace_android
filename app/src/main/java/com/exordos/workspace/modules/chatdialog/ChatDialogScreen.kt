@@ -901,13 +901,20 @@ internal fun ChatMessage(
                     }
                 }
                 val hasGenerationKey = encryptedChatState.localKeys.any { it.available && it.keyUuid == payload.keyUuid }
+                val fragments = encryptedChatState.fragmentsOnly
+                var confirmGrant by remember(item.uuid, payload) { mutableStateOf(false) }
+                if (confirmGrant && fragments && hasGenerationKey) {
+                    SecretGrantDialog(userLabel(item.authorUuid), payload.deviceName.orEmpty(), payload.keyUuid,
+                        dismiss = { confirmGrant = false },
+                        grant = { confirmGrant = false; viewModel.grantEncryptionRequest(item.uuid) })
+                }
                 EncryptedChatServiceMessage(
                     payload = payload,
                     authorName = userLabel(item.authorUuid),
                     requestOutcome = encryptedChatState.requests.firstOrNull { it.message.uuid == item.uuid }?.outcome,
-                    canManage = encryptedChatState.canManageKeys,
+                    canManage = encryptedChatState.canManageKeys || (fragments && hasGenerationKey),
                     pending = encryptedChatState.pending,
-                    onGrant = { viewModel.grantEncryptionRequest(item.uuid) },
+                    onGrant = { if (fragments) confirmGrant = true else viewModel.grantEncryptionRequest(item.uuid) },
                     onReject = { viewModel.rejectEncryptionRequest(item.uuid) },
                     canGrant = hasGenerationKey,
                     isOwnDeviceRequest = item.authorUuid == history.viewerUuid && history.deviceId != null && payload.deviceId == history.deviceId,
