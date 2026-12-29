@@ -1,6 +1,7 @@
 package com.exordos.workspace.data.uio
 
 import com.exordos.workspace.data.UrnParser
+import com.exordos.workspace.data.remote.dto.PollSnapshot
 import com.exordos.workspace.data.remote.dto.UserResponseData
 import com.exordos.workspace.data.remote.dto.Stream
 import com.exordos.workspace.data.remote.dto.TopicsResponseData
@@ -70,21 +71,26 @@ fun TopicsResponseData.toUio(): TopicUIO = TopicUIO(
     summary = summary,
 )
 
-fun MessageResponse.toUio(): MessageUIO = MessageUIO(
-    uuid = uuid,
-    updatedAt = updatedAt,
-    createdAt = createdAt,
-    streamUuid = streamUuid,
-    topicUuid = topicUuid,
-    userUuid = userUuid,
-    authorUuid = authorUuid,
-    payload = payload.toUio(),
-    isOwn = isOwn,
-    reactions = reactions.toMap(),
-    read = read,
-    projectId = projectId,
-    mentioned = mentioned,
-)
+fun MessageResponse.toUio(): MessageUIO {
+    val poll = pollState?.takeIf { payload.kind == "poll" && payload.questions.isNotEmpty() }
+        ?.let { PollSnapshot(payload, it) }
+    return MessageUIO(
+        uuid = uuid,
+        updatedAt = updatedAt,
+        createdAt = createdAt,
+        streamUuid = streamUuid,
+        topicUuid = topicUuid,
+        userUuid = userUuid,
+        authorUuid = authorUuid,
+        payload = payload.toUio().also { if (poll != null) it.content = poll.summary() },
+        poll = poll,
+        isOwn = isOwn,
+        reactions = reactions.toMap(),
+        read = read,
+        projectId = projectId,
+        mentioned = mentioned,
+    )
+}
 
 fun MessageResponsePayload.toUio(): MessagePayloadUIO = MessagePayloadUIO(
     kind = kind,

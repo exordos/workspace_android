@@ -163,6 +163,13 @@ internal val sidebarMigration = object : Migration(2, 3) {
     }
 }
 
+internal val pollMigration = object : Migration(4, 5) {
+    override suspend fun migrate(connection: SQLiteConnection) {
+        connection.execSQL("ALTER TABLE MessageUIO ADD COLUMN poll TEXT")
+        connection.execSQL("ALTER TABLE LastMessageUIO ADD COLUMN poll TEXT")
+    }
+}
+
 @Database(
     entities = [
         UserUIO::class,
@@ -177,7 +184,7 @@ internal val sidebarMigration = object : Migration(2, 3) {
         MessageReactionUIO::class,
         ReadReceipt::class,
     ],
-    version = 4
+    version = 5
 )
 
 @ColumnTypeConverters(MapConverters::class)
@@ -264,7 +271,7 @@ class EventsRepository(
     val db =
         Room.databaseBuilder<AppDatabase>(context, repositoryDatabaseName(config))
             .setDriver(AndroidSQLiteDriver())
-            .addMigrations(streamAvatarMigration, sidebarMigration, readReceiptMigration)
+            .addMigrations(streamAvatarMigration, sidebarMigration, readReceiptMigration, pollMigration)
             .build()
 
     internal fun matchesServerConfiguration(server: ServerConfig): Boolean =
@@ -876,12 +883,13 @@ class EventsRepository(
 
     suspend fun addMessageToStreamTopic(message: MessageUIO) = addMessages(listOf(message))
 
-    private suspend fun storeMessageEvent(message: MessageUIO): MessageUIO? = historyMutex.withLock {
+    private suspend fun storeMessageEvent(message: MessageUIO, pollReceipt: Boolean = false): MessageUIO? = historyMutex.withLock {
         if (message.uuid in deletedMessages || topicDeleted(message.streamUuid, message.topicUuid) ||
             !inProject(message) || !scope.isActive) return@withLock null
         db.withWriteTransaction {
             val current = messageDao.findByUuid(message.uuid)
-            val merged = current?.reconcileWith(message) ?: message
+            val incoming = if (pollReceipt && current != null) message.copy(reactions = current.reactions) else message
+            val merged = current?.reconcileWith(incoming) ?: incoming
             messageDao.upsert(merged)
             if (message.read && message.userUuid == currentUser.value?.uuid) {
                 reads.find(message.userUuid, message.uuid)?.takeIf {
@@ -893,8 +901,8 @@ class EventsRepository(
         }
     }
 
-    suspend fun updateMessage(updatedMessage: MessageUIO) {
-        val stored = storeMessageEvent(updatedMessage) ?: return
+    suspend fun updateMessage(updatedMessage: MessageUIO, pollReceipt: Boolean = false) {
+        val stored = storeMessageEvent(updatedMessage, pollReceipt) ?: return
         _messageUpdatedEvents.emit(stored.copy(payload = stored.payload.copy(), reactions = stored.reactions.toMap()))
     }
 

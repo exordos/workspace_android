@@ -94,7 +94,7 @@ data class MessageResponse(
     val read: Boolean,
     @SerialName("project_id") val projectId: String? = null,
     val mentioned: Boolean = false,
-
+    @SerialName("poll_state") val pollState: PollState? = null,
 )
 
 @OptIn(ExperimentalSerializationApi::class)
@@ -109,4 +109,12 @@ data class MessageResponsePayload(
     @EncodeDefault(EncodeDefault.Mode.NEVER) @SerialName("request_message_uuid") val requestMessageUuid: String? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER) @SerialName("sender_device_id") val senderDeviceId: String? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER) @SerialName("recipient_device_id") val recipientDeviceId: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) @SerialName("questions") val questions: List<PollQuestion> = emptyList(),
+    @EncodeDefault(EncodeDefault.Mode.NEVER) @SerialName("multiple_answers") val multiple: Boolean? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) @SerialName("is_anonymous") val anonymous: Boolean? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) @SerialName("allow_revote") val revote: Boolean? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) @SerialName("allow_adding_options") val allowAdding: Boolean? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) @SerialName("results_visibility") val visibility: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) @SerialName("closes_at") val closesAt: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) @SerialName("closed_at") val closedAt: String? = null,
 )

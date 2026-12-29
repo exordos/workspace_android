@@ -1,0 +1,33 @@
+<resources>
+    <string name="poll_create">Создать опрос</string>
+    <string name="poll_send">Опубликовать</string>
+    <string name="poll_question">Вопрос %1$d</string>
+    <string name="poll_option">Вариант %1$d</string>
+    <string name="poll_add_option">Добавить вариант</string>
+    <string name="poll_remove">Убрать</string>
+    <string name="poll_add_question">Добавить вопрос</string>
+    <string name="poll_remove_question">Убрать вопрос</string>
+    <string name="poll_correct">Правильный ответ</string>
+    <string name="poll_anonymous">Анонимный опрос</string>
+    <string name="poll_public_names">Участникам видно, кто проголосовал</string>
+    <string name="poll_multiple">Несколько ответов</string>
+    <string name="poll_revote">Разрешить менять ответы</string>
+    <string name="poll_always">Показывать результаты до ответа</string>
+    <string name="poll_allow_add">Участники могут добавлять варианты</string>
+    <string name="poll_deadline">Задать срок</string>
+    <string name="poll_until">До %1$s</string>
+    <string name="poll_closed">Опрос закрыт</string>
+    <string name="poll_close">Закрыть опрос</string>
+    <string name="poll_confirm_close">Закрыть опрос без возможности возобновления?</string>
+    <string name="poll_cancel">Отмена</string>
+    <string name="poll_save">Сохранить</string>
+    <string name="poll_settings">Настройки опроса</string>
+    <string name="poll_failed">Не удалось обновить опрос. Проверьте соединение и повторите попытку.</string>
+    <string name="poll_missing">Опрос недоступен</string>
+    <string name="poll_voters">Проголосовали (%1$d)</string>
+    <string name="poll_load_more">Показать ещё</string>
+    <string name="poll_done">Готово</string>
+    <string name="poll_count">Голосов: %1$d</string>
+    <string name="poll_limits">Введите вопрос и минимум два варианта. Срок должен быть в будущем или не задан.</string>
+    <string name="poll_after">Результаты появятся после ответа</string>
+</resources>

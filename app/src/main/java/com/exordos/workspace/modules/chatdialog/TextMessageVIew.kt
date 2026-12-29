@@ -275,6 +275,8 @@ fun TextMessageView(
                             if (lockedPresentation != null) {
                                 EncryptedChatLockedMessage(lockedPresentation.keyUuid, EncryptedChatRequestStatus.IDLE,
                                     lockedPresentation.invalidCiphertext, false, showRequest = false, onRequestKey = {})
+                            } else if (item.payload.kind == "poll") {
+                                PollCard(item, viewModel)
                             } else {
                                 val messageElements = budgetMessageQuotes(MarkdownPayloadParser.parse(item.payload.content), MAX_RENDERED_QUOTE_NODES)
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -395,7 +397,7 @@ fun TextMessageView(
                             onSelect = if (viewModel.canSelectMessage(item)) {
                                 { viewModel.startMessageSelection(item) }
                             } else null,
-                            onEdit = if (item.isOwn && pending == null) {
+                            onEdit = if (item.isOwn && pending == null && item.payload.kind != "poll") {
                                 { viewModel.onEditMessageClicked(item) }
                             } else null,
                         )

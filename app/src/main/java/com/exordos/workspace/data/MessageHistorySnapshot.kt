@@ -5,7 +5,15 @@ import com.exordos.workspace.data.uio.MessageUIO
 /** A read acknowledgement is independent of the edit timestamp. */
 internal fun MessageUIO.reconcileWith(incoming: MessageUIO): MessageUIO {
     val newer = if (WorkspaceDateTime.parse(updatedAt) > WorkspaceDateTime.parse(incoming.updatedAt)) this else incoming
-    return if (!newer.read && (read || incoming.read)) newer.copy(read = true) else newer
+    // A vote advances the poll revision without editing the message. Keep the question
+    // list and its personalized state together, independently of read receipts.
+    val previous = poll?.state
+    val next = incoming.poll?.state
+    val retained = if (previous != null && (next == null || previous.revision > next.revision ||
+            (previous.revision == next.revision && previous.closed && !next.closed))) this else incoming
+    val merged = if (previous == null && next == null) newer else
+        newer.copy(payload = retained.payload, poll = retained.poll)
+    return if (!merged.read && (read || incoming.read)) merged.copy(read = true) else merged
 }
 
 /** Apply an authoritative history response without losing changes made while it was loading. */
@@ -35,7 +43,7 @@ internal fun mergeMessageHistorySnapshot(
                 // A read-only acknowledgement can coincide with a newer server edit.
                 val readOnly = before != null && message == before.copy(read = message.read)
                 val fromPage = merged[id]
-                merged[id] = if (readOnly && fromPage != null) message.reconcileWith(fromPage) else message
+                merged[id] = if ((readOnly || message.poll != null) && fromPage != null) message.reconcileWith(fromPage) else message
             }
         }
     }

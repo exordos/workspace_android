@@ -54,6 +54,11 @@ import com.exordos.workspace.data.remote.dto.MessageResponse
 import com.exordos.workspace.data.remote.dto.MessageResponsePayload
 import com.exordos.workspace.data.remote.dto.Stream
 import com.exordos.workspace.data.remote.dto.TopicsResponseData
+import com.exordos.workspace.data.remote.dto.PollOption
+import com.exordos.workspace.data.remote.dto.PollQuestion
+import com.exordos.workspace.data.remote.dto.PollState
+import com.exordos.workspace.data.remote.dto.PollTotals
+import com.exordos.workspace.data.remote.dto.PollVote
 import com.exordos.workspace.data.remote.dto.UserResponseData
 import com.exordos.workspace.data.uio.toUio
 import com.exordos.workspace.fixtures.LoopbackWorkspaceServer
@@ -915,6 +920,30 @@ class ChatHistoryLoadingUiTest {
         return visible
     }
 
+    @Test fun voteFromHistoryRoundTripsThroughHttpAndRoom(): Unit = runBlocking {
+        val id = "27e63090-bb1e-4e88-9a9e-cad693e8eb9e"
+        val body = AtomicReference<String>()
+        val question = PollQuestion("q", "Lunch", listOf(PollOption("a", "Soup"), PollOption("b", "Salad")))
+        val payload = MessageResponsePayload("poll", questions = listOf(question), visibility = "after_vote",
+            multiple = false, revote = false, anonymous = true)
+        val before = message(id, TIMESTAMP).copy(payload = payload,
+            pollState = PollState(1, false, emptyList(), listOf(PollTotals("q", mapOf("a" to 12), 12))))
+        val after = before.copy(pollState = PollState(2, false, listOf(PollVote("q", listOf("a"))),
+            listOf(PollTotals("q", mapOf("a" to 13), 13))))
+        openChat(cached = listOf(before), unreadTotal = 0, vote = { request ->
+            check(request.method == "POST" && request.path.endsWith("/$id/actions/vote/invoke"))
+            body.set(request.body)
+            after
+        }, respond = { listOf(before) })
+        waitForText("Lunch")
+        compose.onNodeWithText("12").assertDoesNotExist()
+        compose.onNodeWithTag("poll-vote-a").assertIsEnabled().performClick()
+        waitForText("13")
+        assertEquals(Json.parseToJsonElement("""{"question_uuid":"q","option_uuid":"a","selected":true}"""),
+            Json.parseToJsonElement(body.get()))
+        assertEquals(listOf("a"), account.repo.messageDao.findByUuid(id)?.poll?.votes("q"))
+    }
+
     private fun channel(unreadTotal: Int) =
         Stream(STREAM, unreadTotal, unreadTotal, 0, TIMESTAMP, "Channel", false, 0, defaultTopicUuid = TOPIC,
             notificationMode = "all_messages").toUio()
@@ -949,9 +978,17 @@ class ChatHistoryLoadingUiTest {
         failFirstRead: Boolean = false,
         failFirstBackfill: Boolean = false,
         servePage: ((List<String>, String?) -> List<MessageResponse>)? = null,
+        vote: ((LoopbackWorkspaceServer.Request) -> MessageResponse)? = null,
         respond: ((marker: String?) -> List<MessageResponse>)? = null,
     ) {
         server = LoopbackWorkspaceServer { request ->
+            if (vote != null && request.path.endsWith("/me/")) {
+                val me = UserResponseData(username = "cassi", uuid = OWNER, status = "active", avatar = "")
+                return@LoopbackWorkspaceServer LoopbackWorkspaceServer.Response(Json.encodeToString(me))
+            }
+            if (vote != null && request.path.endsWith("/actions/vote/invoke")) {
+                return@LoopbackWorkspaceServer LoopbackWorkspaceServer.Response(Json.encodeToString(vote(request)))
+            }
             if (failedTail != null && request.path.endsWith("/me/")) {
                 return@LoopbackWorkspaceServer LoopbackWorkspaceServer.Response("{}", 503)
             }
@@ -1005,6 +1042,10 @@ class ChatHistoryLoadingUiTest {
         }
         account.repo.jitsiServerUrl = "https://meet.example.org"
         account.repo.updateCurrentUser(owner)
+        if (vote != null) {
+            account.repo.loadUserInfo()
+            assertTrue(account.repo.verifiedOwnerAuthentication.value != null)
+        }
         account.repo.setInitialUsers(listOf(owner))
         if (!deferStream) account.repo.setInitialStreams(listOf(channel(unreadTotal)))
         account.repo.setInitialTopics(listOf(topic(head).copy(unreadCount = unreadTotal, activeUnreadCount = unreadTotal)))

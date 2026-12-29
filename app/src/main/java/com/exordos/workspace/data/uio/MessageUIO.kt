@@ -9,6 +9,7 @@ import androidx.room3.Insert
 import androidx.room3.OnConflictStrategy
 import androidx.room3.PrimaryKey
 import androidx.room3.Query
+import com.exordos.workspace.data.remote.dto.PollSnapshot
 import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.json.Json
 import java.net.URLDecoder
@@ -31,6 +32,7 @@ data class MessageUIO(
     val mentioned: Boolean = false,
     @Embedded(prefix = "orig_payload_")
     val originalEncryptedPayload: MessagePayloadUIO? = null,
+    val poll: PollSnapshot? = null,
 ) {
     /** Match the server's active-unread policy, including explicit topic overrides. */
     fun isActiveUnread(streamMode: String, topicMode: String): Boolean = !read && when (topicMode) {
@@ -76,6 +78,7 @@ data class MessageUIO(
 
     fun description(forwardedLabel: String = "Forwarded message"): String {
         if (payload.kind != "markdown") return when (payload.kind) {
+            "poll" -> poll?.payload?.questions?.firstOrNull()?.text ?: "Опрос"
             "e2ee" -> "Зашифрованное сообщение"
             "key_request" -> "Запрос ключа шифрования"
             "key_grant" -> "Ключ шифрования выдан"
@@ -108,6 +111,7 @@ data class LastMessageUIO(
     val mentioned: Boolean = false,
     @Embedded(prefix = "orig_payload_")
     val originalEncryptedPayload: MessagePayloadUIO? = null,
+    val poll: PollSnapshot? = null,
 ) {
     private fun parseQuotedMessages(): List<QuotedMessagePart> {
         return quoteBlockRegex.findAll(payload.content.trim())
@@ -140,6 +144,7 @@ data class LastMessageUIO(
 
     fun description(forwardedLabel: String = "Forwarded message"): String {
         if (payload.kind != "markdown") return when (payload.kind) {
+            "poll" -> poll?.payload?.questions?.firstOrNull()?.text ?: "Опрос"
             "e2ee" -> "Зашифрованное сообщение"
             "key_request" -> "Запрос ключа шифрования"
             "key_grant" -> "Ключ шифрования выдан"
@@ -156,6 +161,12 @@ data class LastMessageUIO(
 }
 
 object MapConverters {
+    @ColumnTypeConverter
+    fun pollToJson(value: PollSnapshot?): String? = value?.let { Json.encodeToString(it) }
+
+    @ColumnTypeConverter
+    fun pollFromJson(value: String?): PollSnapshot? = value?.let { Json.decodeFromString<PollSnapshot>(it) }
+
     @ColumnTypeConverter
     fun reactionsToJson(value: Map<String, Int>): String =
         Json.encodeToString(value)
@@ -178,6 +189,7 @@ fun MessageUIO.toLastMessageUIO() = LastMessageUIO(
     projectId = projectId,
     mentioned = mentioned,
     originalEncryptedPayload = originalEncryptedPayload,
+    poll = poll,
 )
 
 fun LastMessageUIO.toMessageUIO() = MessageUIO(
@@ -194,6 +206,7 @@ fun LastMessageUIO.toMessageUIO() = MessageUIO(
     projectId = projectId,
     mentioned = mentioned,
     originalEncryptedPayload = originalEncryptedPayload,
+    poll = poll,
     reactions = emptyMap()
 )
 @Dao
