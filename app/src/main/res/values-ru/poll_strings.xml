@@ -27,7 +27,6 @@
     <string name="poll_voters">Проголосовали (%1$d)</string>
     <string name="poll_load_more">Показать ещё</string>
     <string name="poll_done">Готово</string>
-    <string name="poll_count">Голосов: %1$d</string>
     <string name="poll_limits">Введите вопрос и минимум два варианта. Срок должен быть в будущем или не задан.</string>
     <string name="poll_after">Результаты появятся после ответа</string>
 </resources>

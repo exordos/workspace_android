@@ -27,7 +27,6 @@
     <string name="poll_voters">Voters (%1$d)</string>
     <string name="poll_load_more">Show more</string>
     <string name="poll_done">Done</string>
-    <string name="poll_count">Votes: %1$d</string>
     <string name="poll_limits">Enter a question and at least two answers. Set a future deadline or leave it empty.</string>
     <string name="poll_after">Results will appear after you answer</string>
 </resources>

@@ -20,6 +20,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -202,7 +203,7 @@ private fun PollActionDialog(
 private fun VotersDialog(item: MessageUIO, query: VoterQuery, viewModel: ChatDialogViewModel, dismiss: () -> Unit) {
     val users by viewModel.users.collectAsState()
     var ids by remember { mutableStateOf(emptyList<String>()) }
-    var page by remember { mutableStateOf(0) }
+    var page by remember { mutableIntStateOf(0) }
     var failed by remember { mutableStateOf(false) }
     var more by remember { mutableStateOf(false) }
     LaunchedEffect(page) {
