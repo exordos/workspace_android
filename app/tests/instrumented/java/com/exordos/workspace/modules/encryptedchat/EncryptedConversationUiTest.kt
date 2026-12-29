@@ -592,6 +592,27 @@ class EncryptedConversationUiTest {
             compose.onNode(hasTestTag("encrypted-message-placeholder") and
                 hasAnyAncestor(hasTestTag("chat-message-$id")), useUnmergedTree = true).assertDoesNotExist()
             assertEquals("e2ee", chat.repo.messageDao.findByUuid(id)?.payload?.kind)
+
+            // Room can receive both an edit and a new row from realtime while the
+            // stream-wide history request is still in flight.
+            val edit = fixture.incomingEncryptedMessage("Макеты обновлены.").toUio()
+            val incoming = fixture.incomingEncryptedMessage("Новая версия у меня.").toUio()
+            val original = requireNotNull(chat.repo.messageDao.findByUuid(id))
+            chat.repo.messageDao.upsert(listOf(
+                original.copy(updatedAt = "2026-10-16T10:00:00Z", payload = edit.payload),
+                incoming,
+            ))
+            withTimeout(4_000) {
+                chat.streamTopicMessages.first { snapshot ->
+                    val rows = snapshot.values.flatten()
+                    rows.any { it.uuid == id && it.payload.content == "Макеты обновлены." } &&
+                        rows.any { it.uuid == incoming.uuid && it.payload.content == "Новая версия у меня." }
+                }
+            }
+            waitForText("Макеты обновлены.")
+            waitForText("Новая версия у меня.")
+            onView(withText("Макеты готовы, можно обсуждать.")).check(doesNotExist())
+            assertFalse("History must still be blocked", fixture.historyTimedOut.get())
         } finally {
             gate.countDown()
         }

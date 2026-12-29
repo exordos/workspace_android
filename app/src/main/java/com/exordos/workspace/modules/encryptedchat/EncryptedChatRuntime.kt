@@ -84,6 +84,7 @@ class EncryptedChatRuntime internal constructor(
     private var ownerUuid: String? = null
     @Volatile private var session: EncryptedChatSession? = null
     private var sessionStateJob: Job? = null
+    @Volatile private var serviceHistoryJob: Job? = null
     private var defaultTopic: String? = null
     private var rolesLoaded = false
     private var rawSignature: List<Pair<String, MessagePayloadUIO>>? = null
@@ -173,6 +174,8 @@ class EncryptedChatRuntime internal constructor(
         boundGeneration = null
         sessionStateJob?.cancel()
         sessionStateJob = null
+        serviceHistoryJob?.cancel()
+        serviceHistoryJob = null
         mutablePresentations.value = emptyMap()
         preparedSends.clear()
         rawSignature = null
@@ -211,9 +214,17 @@ class EncryptedChatRuntime internal constructor(
             isMember = owner == scope.userId || !rolesLoaded || bindings.any { it.userUuid == scope.userId })
     }
 
-    suspend fun readySession(): EncryptedChatSession = readySession(projectCache = false)
+    suspend fun readySession(): EncryptedChatSession {
+        val active = boundSession()
+        // Explicit actions still wait for the initial service messages. Room
+        // projections only need a validated binding and never wait for history.
+        serviceHistoryJob?.join()
+        requireBound()
+        if (session !== active || !active.isCurrent()) throw EncryptedChatException(EncryptedChatFailure.STALE)
+        return active
+    }
 
-    private suspend fun readySession(projectCache: Boolean): EncryptedChatSession = initMutex.withLock {
+    private suspend fun boundSession(): EncryptedChatSession = initMutex.withLock {
         session?.let { requireBound(); return@withLock it }
         if (closed) throw EncryptedChatException(EncryptedChatFailure.STALE)
         val target = stream.value ?: repo.streams.first().firstOrNull { it.uuid == streamId }
@@ -300,6 +311,25 @@ class EncryptedChatRuntime internal constructor(
         requireBound(confirmed)
         val stateJob = withBinding(confirmed) {
             session = created
+            serviceHistoryJob = coroutineScope.launch(Dispatchers.IO) {
+                try {
+                    // Grants and decisions may live in another topic. Never hold
+                    // the projection mutex or block the Room observer on this read.
+                    requireBound(confirmed)
+                    if (session !== created || !created.isCurrent()) return@launch
+                    val history = client.performRequest(confirmed.pin(MessagesRequest(streamId, null, 100, null)), serverId, captured)
+                    requireBound(confirmed)
+                    if (session !== created || !created.isCurrent()) return@launch
+                    when (history) {
+                        is ApiResult.Success -> repo.addMessages(history.value.filter { it.streamUuid == streamId })
+                        is ApiResult.Error -> report(EncryptedChatException(EncryptedChatFailure.UNAVAILABLE))
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    if (session === created) report(error)
+                }
+            }
             coroutineScope.launch(start = CoroutineStart.LAZY) {
                 var knownKeyRevision = created.state.value.keyRevision
                 created.state.collect { updated ->
@@ -317,29 +347,6 @@ class EncryptedChatRuntime internal constructor(
             }.also { sessionStateJob = it }
         }
         stateJob.start()
-        // The observer holds refreshMutex. Once access is verified, local history
-        // and keys are sufficient for the first frame, even on a slow connection.
-        if (projectCache && target.encryption) {
-            try {
-                projectMessages(created, force = false)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                // A failed local read must not skip the only stream-wide history
-                // request. It can supply a missing grant. Refresh retries afterwards.
-                requireBound(confirmed)
-                if (!created.isCurrent()) throw error
-                mutableProjectionFailed.value = true
-            }
-        }
-        // Service messages can live in the default topic while the user is viewing another topic.
-        when (val history = client.performRequest(confirmed.pin(MessagesRequest(streamId, null,  100, null)), serverId, captured)) {
-            is ApiResult.Success -> {
-                requireBound(confirmed)
-                repo.addMessages(history.value.filter { it.streamUuid == streamId })
-            }
-            is ApiResult.Error -> { mutableState.value = mutableState.value.copy(error = EncryptedChatFailure.UNAVAILABLE) }
-        }
         created
     }
 
@@ -348,7 +355,7 @@ class EncryptedChatRuntime internal constructor(
 
     internal suspend fun refresh(force: Boolean = false) = refreshMutex.withLock {
         try {
-            val active = readySession(projectCache = true)
+            val active = boundSession()
             projectMessages(active, force)
             mutableProjectionFailed.value = false
         } catch (cancelled: CancellationException) {

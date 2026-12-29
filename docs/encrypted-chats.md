@@ -87,13 +87,16 @@ button with a sent status. A rejection allows a retry. The message menu remains
 available, and pending decryption and invalid ciphertext never trigger an inline action.
 
 On opening a protected conversation, the client validates the account and participant
-roles, then projects cached messages before waiting for remote history. The first
-visible body uses the local key when available. While decryption is pending, the client
+roles, then loads service history independently of local decryption. Incoming messages
+and edits can appear while that request is pending. Explicit key actions still await
+the initial service history. Closing or invalidating the session cancels its request.
+The first visible body uses the local key when available. While decryption is pending, the client
 withholds the row. A missing key or a failed projection keeps the body opaque.
 An edit invalidates the previous text even when the message ID and key stay the same.
 
 Visible stream and topic previews read only existing local keys for the exact message generation.
-Each topic uses its own last message and checks the stream and topic IDs before displaying it.
+Each topic checks its own stream, topic and head IDs. If history contains a newer edit
+of that message, its updated body takes precedence over the catalog version.
 Missing keys, unconfirmed membership or a changed credential snapshot keep an opaque placeholder. A successful
 existing `/me` load supplies the in-memory owner proof; no preview-specific network request is made.
 The projection clears on its own account/configuration or visible local-key changes and never
