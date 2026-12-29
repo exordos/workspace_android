@@ -1,5 +1,6 @@
 package com.exordos.workspace.modules.encryptedchat
 
+import com.exordos.workspace.data.SecretFragments
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -57,8 +58,7 @@ class EncryptedChatSession(
 
     fun isCurrent(): Boolean {
         val current = access()
-        return !closed && current != null && current.scope == scope && current.isMember &&
-            current.encrypted && current.currentKeyUuid.isNotBlank()
+        return !closed && current != null && current.scope == scope && current.usable
     }
 
     /** Must also be called at logout/project change and before abandoning a mounted dialog. */
@@ -73,8 +73,7 @@ class EncryptedChatSession(
     private fun fail(reason: EncryptedChatFailure): Nothing = throw EncryptedChatException(reason)
     private fun current(): EncryptedChatAccess {
         val snapshot = access()
-        if (closed || snapshot == null || snapshot.scope != scope || !snapshot.isMember ||
-            !snapshot.encrypted || snapshot.currentKeyUuid.isBlank()) fail(EncryptedChatFailure.STALE)
+        if (closed || snapshot == null || snapshot.scope != scope || !snapshot.usable) fail(EncryptedChatFailure.STALE)
         return snapshot
     }
     private fun address(keyUuid: String) = ChatKeyAddress(keyScope, scope.streamId, keyUuid)
@@ -121,7 +120,7 @@ class EncryptedChatSession(
     private fun reconcile() {
         val current = current()
         // A visible current generation confirms an interrupted creation/rotation, never an older stage.
-        if (current.ownerUuid == scope.userId) {
+        if (current.encrypted && current.ownerUuid == scope.userId) {
             storage.listStagedCreations(keyScope).firstOrNull {
                 it.keyUuid == current.currentKeyUuid &&
                     (it.rotation?.streamUuid ?: it.creationId) == scope.streamId
@@ -132,7 +131,7 @@ class EncryptedChatSession(
                 revision++
             }
         }
-        val currentKey = storage.readChatKey(address(current.currentKeyUuid))
+        val currentKey = if (current.encrypted) storage.readChatKey(address(current.currentKeyUuid)) else null
         if (currentKey != null) {
             try {
                 if (sendingKeyUuid != current.currentKeyUuid &&
@@ -141,13 +140,13 @@ class EncryptedChatSession(
                 sendingKeyUuid = current.currentKeyUuid
             } finally { currentKey.fill(0) }
         } else {
-            val previous = storage.readLastAvailableChatKey(keyScope, scope.streamId)
+            val previous = if (current.encrypted) storage.readLastAvailableChatKey(keyScope, scope.streamId) else null
             sendingKeyUuid = previous?.first
             previous?.second?.fill(0)
         }
         val localGenerations = storage.listChatKeys(keyScope, scope.streamId).map { it.keyUuid }
         val generations = (localGenerations + current.currentKeyUuid + requestStatuses.keys +
-            storage.listPendingRequestKeyUuids(keyScope, scope.streamId)).distinct()
+            storage.listPendingRequestKeyUuids(keyScope, scope.streamId)).filter { it.isNotBlank() }.distinct()
         generations.forEach { keyUuid ->
             val pending = storage.listPendingRequests(address(keyUuid))
             val delivered = pending.any { it.requestMessageUuid != null && it.requestMessageUuid != it.localRequestId }
@@ -159,8 +158,15 @@ class EncryptedChatSession(
         }
     }
 
+    // Only the recipient can authenticate another holder's fragment grant. Keep our
+    // own approval available until this device has actually answered the request.
+    private fun issuedResponse(request: EncryptedChatWireMessage) = responses.values.firstOrNull {
+        correlates(request, it) && (!current().fragmentsOnly ||
+            (it.authorId == scope.userId && it.payload.senderDeviceId == scope.deviceId))
+    }
+
     private fun requestOutcomes(): List<EncryptedChatKeyRequest> = requests.values.map { request ->
-        val response = responses.values.firstOrNull { correlates(request, it) }
+        val response = issuedResponse(request)
         val ownDevice = request.authorId == scope.userId && request.payload.deviceId == scope.deviceId
         val completed = if (ownDevice) storage.readRequestCompletionByMessageUuid(address(request.payload.keyUuid), request.uuid) else null
         EncryptedChatKeyRequest(request, when (if (ownDevice) completed?.outcome else response?.payload?.kind) {
@@ -174,14 +180,15 @@ class EncryptedChatSession(
 
     private fun publish() {
         val current = current()
-        val hasCurrent = storage.readChatKey(address(current.currentKeyUuid))?.let { it.fill(0); true } ?: false
+        val hasCurrent = current.encrypted && (storage.readChatKey(address(current.currentKeyUuid))?.let { it.fill(0); true } ?: false)
         mutableState.value = EncryptedChatSessionState(
-            currentKeyUuid = current.currentKeyUuid,
+            currentKeyUuid = current.currentKeyUuid.takeIf { current.encrypted },
             sendingKeyUuid = sendingKeyUuid,
             hasCurrentKey = hasCurrent,
             pending = false,
-            canManageKeys = canManage(),
-            canRotate = current.ownerUuid == scope.userId,
+            canManageKeys = current.manager(scope.userId),
+            fragmentsOnly = current.fragmentsOnly,
+            canRotate = current.encrypted && current.ownerUuid == scope.userId,
             requestStatus = requestStatuses.toMap(),
             requests = requestOutcomes(),
             localKeys = storage.listChatKeys(keyScope, scope.streamId).map { EncryptedChatLocalKey(it.keyUuid, it.receivedAt, true) },
@@ -275,7 +282,12 @@ class EncryptedChatSession(
         if (request != null && (!correlates(request, message) || request.authorId != scope.userId ||
                 !MessageDigest.isEqual(WorkspaceChatCrypto.fromBase64(requireNotNull(request.payload.publicKey)), pending.keyPair.publicKey))) return
         if (payload.kind == "key_reject") {
-            current()
+            // Fragment holders answer independently. A decline proves no key possession
+            // and cannot consume the request another holder may still satisfy.
+            if (current().fragmentsOnly) {
+                processedResponses += message.uuid
+                return
+            }
             if (!storage.completeReject(keyAddress, pending.localRequestId, payload.requestMessageUuid, message.uuid))
                 fail(EncryptedChatFailure.STORAGE_FAILED)
             requestStatuses[payload.keyUuid] = EncryptedChatRequestStatus.REJECTED
@@ -287,11 +299,18 @@ class EncryptedChatSession(
             try {
                 current()
                 if (!issuerAllowed(message.authorId)) return
-                if (pending.recoveryEnvelope != null && pending.previousGroupKey != null &&
-                    !MessageDigest.isEqual(groupKey, pending.previousGroupKey)) {
+                val fragment = current().fragmentsOnly
+                val envelope = pending.recoveryEnvelope
+                if (fragment && envelope == null) return
+                if (envelope != null && (fragment || !MessageDigest.isEqual(groupKey, pending.previousGroupKey))) {
                     try {
-                        crypto.decryptMessage(groupKey, pending.recoveryEnvelope, ChatMessageContext(scope.streamId, payload.keyUuid)).fill(0)
+                        crypto.decryptMessage(groupKey, envelope, ChatMessageContext(scope.streamId, payload.keyUuid)).fill(0)
                     } catch (_: ChatCryptoException) {
+                        // A different member may still answer this exact request with the right key.
+                        if (fragment) {
+                            processedResponses += message.uuid
+                            return
+                        }
                         if (!storage.completeReject(keyAddress, pending.localRequestId, payload.requestMessageUuid, message.uuid))
                             fail(EncryptedChatFailure.STORAGE_FAILED)
                         requestStatuses[payload.keyUuid] = EncryptedChatRequestStatus.REJECTED
@@ -300,7 +319,7 @@ class EncryptedChatSession(
                     }
                 }
                 if (!storage.completeGrant(keyAddress, pending.localRequestId, payload.requestMessageUuid, message.uuid,
-                        groupKey, expectedDeletionRevision = deletionRevision, replaceExistingKey = pending.recoveryEnvelope != null))
+                        groupKey, expectedDeletionRevision = deletionRevision, replaceExistingKey = pending.previousGroupKey != null))
                     fail(EncryptedChatFailure.STORAGE_FAILED)
                 requestStatuses[payload.keyUuid] = EncryptedChatRequestStatus.RECEIVED
                 revision++
@@ -316,7 +335,8 @@ class EncryptedChatSession(
     ): EncryptedChatWireMessage = operation {
       requestLocks.getOrPut(address(keyUuid ?: current().currentKeyUuid)) { Mutex() }.withLock {
         val generation = keyUuid ?: current().currentKeyUuid
-        if (generation.isBlank()) fail(EncryptedChatFailure.INVALID_MESSAGE)
+        val fragment = current().fragmentsOnly
+        if (generation.isBlank() || (fragment && recoveryMessage == null)) fail(EncryptedChatFailure.INVALID_MESSAGE)
         val keyAddress = address(generation)
         val deletionRevision = storage.readChatKeyDeletionRevision(keyAddress)
         var recoveryEnvelope: ByteArray? = null
@@ -325,12 +345,14 @@ class EncryptedChatSession(
             if (!validMessage(recoveryMessage) || recoveryMessage.payload.kind != "e2ee" || recoveryMessage.payload.keyUuid != generation)
                 fail(EncryptedChatFailure.INVALID_MESSAGE)
             val key = storage.readChatKey(keyAddress)
-            if (key != null) {
+            if (key == null && fragment) {
+                recoveryEnvelope = WorkspaceChatCrypto.fromBase64(recoveryMessage.payload.content)
+            } else if (key != null) {
                 try {
                     val envelope = WorkspaceChatCrypto.fromBase64(recoveryMessage.payload.content)
                     val decrypted = runCatching { crypto.decryptMessage(key, envelope, ChatMessageContext(scope.streamId, generation)) }
                     decrypted.getOrNull()?.fill(0)
-                    if (decrypted.isSuccess && !allowUsableKey) fail(EncryptedChatFailure.INVALID_MESSAGE)
+                    if (decrypted.isSuccess && (fragment || !allowUsableKey)) fail(EncryptedChatFailure.INVALID_MESSAGE)
                     if (decrypted.isFailure) { recoveryEnvelope = envelope; previousGroupKey = key.copyOf() }
                 } finally { key.fill(0) }
             }
@@ -338,7 +360,7 @@ class EncryptedChatSession(
         try {
             val existing = storage.listPendingRequests(keyAddress).filter {
                 recoveryEnvelope == null || (it.recoveryEnvelope?.contentEquals(recoveryEnvelope) == true &&
-                    it.previousGroupKey?.contentEquals(previousGroupKey) == true)
+                    it.previousGroupKey.contentEquals(previousGroupKey))
             }.minWithOrNull(compareBy<PendingChatKeyRequest> { it.createdAt }.thenBy { it.localRequestId })
             val pending = existing ?: PendingChatKeyRequest(UUID.randomUUID().toString(), null,
                 crypto.createRequestKeyPair(), WorkspaceDateTime.nowEpochMillis(), recoveryEnvelope, previousGroupKey).also {
@@ -402,6 +424,14 @@ class EncryptedChatSession(
             requireManage()
             val request = requests[uuid] ?: fail(EncryptedChatFailure.INVALID_MESSAGE)
             val keyAddress = address(request.payload.keyUuid)
+            fun permitted(): Boolean {
+                if (!canManage()) return false
+                val access = current()
+                if (!access.fragmentsOnly) return true
+                return access.member(request.authorId) && (access.manager(scope.userId) ||
+                    storage.listChatKeys(keyScope, scope.streamId).any { it.keyUuid == request.payload.keyUuid })
+            }
+            if (!permitted()) fail(EncryptedChatFailure.FORBIDDEN)
             var issued = storage.readIssuedResponse(keyAddress, uuid)
             if (issued == null) {
                 pendingRequest(uuid)
@@ -429,7 +459,7 @@ class EncryptedChatSession(
             staged.responseMessageUuid?.let { return@withLock confirmed(it) }
 
             // History can settle a lost acknowledgement before the user retries the action.
-            val observed = responses.values.firstOrNull { correlates(request, it) }
+            val observed = issuedResponse(request)
             if (observed != null) {
                 if (observed.authorId != scope.userId || observed.payload != payload) fail(EncryptedChatFailure.INVALID_MESSAGE)
                 current()
@@ -437,7 +467,7 @@ class EncryptedChatSession(
                     fail(EncryptedChatFailure.STORAGE_FAILED)
                 return@withLock confirmed(observed.uuid)
             }
-            val allowed = { canManage() && (staged.deletionRevision == null ||
+            val allowed = { permitted() && (staged.deletionRevision == null ||
                 staged.deletionRevision == storage.readChatKeyDeletionRevision(keyAddress)) }
             if (!allowed()) fail(EncryptedChatFailure.MISSING_KEY)
             dispatch(payload, staged.canonicalUuid, permission = allowed).also {
@@ -455,6 +485,7 @@ class EncryptedChatSession(
     suspend fun rejectKey(requestMessageUuid: String) = operation { issueResponse(requestMessageUuid, "key_reject") }
 
     suspend fun grantAllKeys(): List<EncryptedChatGrantOutcome> = operation {
+        if (current().fragmentsOnly) fail(EncryptedChatFailure.FORBIDDEN)
         requireManage()
         requestOutcomes().filter { it.outcome == EncryptedChatRequestOutcome.PENDING }.map {
             try { grant(it.message.uuid); EncryptedChatGrantOutcome(it.message.uuid) }
@@ -468,6 +499,7 @@ class EncryptedChatSession(
 
     /** Failed dispatch retains the same staged key and canonical UUID, and sending stays on the old key. */
     suspend fun rotate(): EncryptedChatWireMessage? = operation {
+        if (!current().encrypted) fail(EncryptedChatFailure.FORBIDDEN)
         requireOwner()
         val previous = current().currentKeyUuid
         if (recoveredRotationKeyUuid == previous) { recoveredRotationKeyUuid = null; return@operation null }
@@ -493,8 +525,35 @@ class EncryptedChatSession(
         } finally { stage.groupKey.fill(0) }
     }
 
-    /** Sending and editing share the ordinary text/Markdown representation before encryption. */
+    /** A fresh key limits a manual grant to the fragments of one message. No stream rotation. */
+    internal suspend fun sealFragments(draft: SecretFragments.Draft): EncryptedChatPayload = operation {
+        if (!current().fragmentsOnly || !draft.valid || !draft.hasSecrets) fail(EncryptedChatFailure.INVALID_MESSAGE)
+        val generation = UUID.randomUUID().toString()
+        val key = crypto.createGroupKey()
+        try {
+            val markdown = SecretFragments.encode(draft, scope.streamId, generation) {
+                crypto.encryptMessage(key, it, ChatMessageContext(scope.streamId, generation))
+            }
+            current()
+            if (!storage.writeChatKey(address(generation), key)) fail(EncryptedChatFailure.STORAGE_FAILED)
+            revision++
+            EncryptedChatPayload("markdown", generation, markdown)
+        } finally { key.fill(0) }
+    }
+
+    internal suspend fun <T> sendFragments(payload: EncryptedChatPayload, dispatch: suspend (() -> Boolean) -> T): T = operation {
+        if (!current().fragmentsOnly || payload.kind != "markdown") fail(EncryptedChatFailure.FORBIDDEN)
+        val target = address(payload.keyUuid)
+        val deletion = storage.readChatKeyDeletionRevision(target)
+        val key = storage.readChatKey(target) ?: fail(EncryptedChatFailure.MISSING_KEY)
+        key.fill(0)
+        val guard = { isCurrent() && current().fragmentsOnly && deletion == storage.readChatKeyDeletionRevision(target) }
+        if (!guard()) fail(EncryptedChatFailure.STALE)
+        dispatch(guard)
+    }
+
     suspend fun <T> send(text: String, dispatch: suspend (EncryptedChatPayload, () -> Boolean) -> T): T = operation {
+        if (!current().encrypted) fail(EncryptedChatFailure.FORBIDDEN)
         if (text.length > MAX_PLAINTEXT_LENGTH) fail(EncryptedChatFailure.TOO_LONG)
         val generation = sendingKeyUuid ?: fail(EncryptedChatFailure.MISSING_KEY)
         val expectedCurrent = current().currentKeyUuid

@@ -1,5 +1,6 @@
 package com.exordos.workspace.modules.chatdialog
 
+import com.exordos.workspace.data.SecretFragments
 import androidx.annotation.StringRes
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
@@ -43,7 +44,7 @@ internal fun buildWorkspaceForwardMarkdown(
 
 internal fun buildForwardSnapshotBlock(author: String, content: String): String =
     "> **${escapeWorkspaceMarkdownInline(author)}**:\n" +
-        content.lineSequence().joinToString("\n") { if (it.isEmpty()) ">" else "> $it" } + "\n\n"
+        SecretFragments.redact(content).lineSequence().joinToString("\n") { if (it.isEmpty()) ">" else "> $it" } + "\n\n"
 
 internal fun buildWorkspaceForwardMarkdown(message: MessageUIO): String? =
     buildWorkspaceForwardMarkdown(listOf(message))

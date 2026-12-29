@@ -3,6 +3,7 @@ package com.exordos.workspace.modules.encryptedchat
 import com.exordos.workspace.data.uio.toUio
 
 import android.content.Context
+import com.exordos.workspace.data.SecretFragments
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.lifecycle.viewModelScope
 import androidx.compose.ui.text.input.TextFieldValue
@@ -591,6 +592,34 @@ class EncryptedChatRuntimeInstrumentedTest {
         fun drain() {
             while (true) (tasks.poll() ?: return).run()
         }
+    }
+
+    @Test fun ordinaryFragmentCrossesRealHttpAndRequiresAnExplicitGrant(): Unit = runBlocking {
+        backend.stream = backend.stream.copy(encryption = false, currentEncryptionKeyUuid = null)
+        owner.sync()
+        member.sync()
+        val writer = member.runtime()
+        val reader = owner.runtime()
+        val privateText = "synthetic fragment"
+        val row = writer.sendFragments(SecretFragments.Draft("before :::" + privateText + "::: after"), UUID.randomUUID().toString())
+        assertEquals("markdown", row.payload.kind)
+        assertTrue(row.payload.content.startsWith("before ["))
+        assertNull(row.payload.keyUuid)
+        assertTrue(backend.sentBodies.none { it.contains(privateText) || it.contains(":::") })
+        assertFalse(requireNotNull(member.repo.messageDao.findByUuid(row.uuid)).payload.content.contains(privateText))
+        val ref = requireNotNull(SecretFragments.parts(row.payload.content).single { it.secret != null }.secret)
+        val wire = row.copy(payload = EncryptedChatPayload("e2ee", ref.key, ref.envelope).asMessagePayloadUIO())
+        assertTrue(reader.presentation(wire) is EncryptedChatPresentation.Locked)
+        val request = reader.requestKey(ref.key, wire)
+        member.sync()
+        writer.await { it.requests.any { requestRow -> requestRow.message.uuid == request.uuid } }
+        assertTrue(backend.messages.none { it.payload.kind == "key_grant" })
+        writer.grantKey(request.uuid)
+        owner.sync()
+        reader.await { state -> state.localKeys.any { it.keyUuid == ref.key } }
+        assertEquals(privateText, (reader.presentation(wire) as EncryptedChatPresentation.Text).text)
+        assertTrue(owner.repo.messages.first().none { it.payload.content.contains(privateText) })
+        assertNull(backend.stream.currentEncryptionKeyUuid)
     }
 
     @Test fun ordinaryMountedChatRetainsComposerQuotesAndSelectionAcrossProofAndCredentialUpdates() = runBlocking {

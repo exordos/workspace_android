@@ -1,5 +1,6 @@
 package com.exordos.workspace.modules.encryptedchat
 
+import com.exordos.workspace.data.SecretFragments
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -371,8 +372,109 @@ class EncryptedChatSessionTest {
         catch (error: EncryptedChatException) { assertEquals(failure, error.failure) }
     }
 
-    private inner class Fixture(user: String = "reader", device: String = "android") {
-        val scope = this@EncryptedChatSessionTest.scope.copy(userId = user, deviceId = device)
+    @Test fun fragmentHolderDeclineDoesNotVetoAnotherHoldersGrant() = runBlocking {
+        checkFragmentDecline(holder = true)
+    }
+
+    @Test fun fragmentMemberWithoutKeyCannotCloseAnotherDevicesRequest() = runBlocking {
+        checkFragmentDecline(holder = false)
+    }
+
+    private suspend fun checkFragmentDecline(holder: Boolean) {
+        val stream = UUID.randomUUID().toString()
+        val reader = Fixture(stream = stream)
+        val first = Fixture("first", "first-device", stream)
+        val second = Fixture("second", "second-device", stream)
+        val generation = UUID.randomUUID().toString()
+        val key = ByteArray(32) { 5 }
+        second.storage.writeChatKey(second.address(generation), key)
+        if (holder) first.storage.writeChatKey(first.address(generation), key)
+        for (f in listOf(reader, first, second)) {
+            f.access = f.access.copy(currentKeyUuid = "", encrypted = false, fragmentsOnly = true,
+                rolesByUser = mapOf("reader" to "member", "first" to "member", "second" to "member"))
+            f.session.load()
+        }
+        val wire = reader.encrypted(generation, "example", key).copy(authorId = "second")
+        val request = reader.session.requestKey(generation, wire)
+        first.session.ingest(listOf(request))
+        val decline = if (holder) first.session.rejectKey(request.uuid)
+            else first.wire("decline", "first", EncryptedChatPayload("key_reject", generation,
+                requestMessageUuid = request.uuid, senderDeviceId = first.scope.deviceId, recipientDeviceId = reader.scope.deviceId))
+        reader.session.ingest(listOf(decline))
+        assertEquals(EncryptedChatRequestStatus.REQUESTED, reader.session.state.value.requestStatus[generation])
+        assertEquals(request.uuid, reader.session.requestKey(generation, wire).uuid)
+        second.session.ingest(listOf(request, decline))
+        val grant = second.session.grantKey(request.uuid)
+        reader.session.ingest(listOf(grant))
+        assertEquals("example", (reader.session.decrypt(wire) as EncryptedChatPresentation.Text).text)
+    }
+
+    @Test fun invalidFragmentGrantLeavesRequestOpenForMatchingKeyAfterRestart() = runBlocking {
+        val stream = UUID.randomUUID().toString()
+        val reader = Fixture(stream = stream)
+        reader.access = reader.access.copy(currentKeyUuid = "", encrypted = false, fragmentsOnly = true,
+            rolesByUser = mapOf("reader" to "member", "owner" to "member", "writer" to "member"))
+        reader.session.load()
+        val generation = UUID.randomUUID().toString()
+        val key = ByteArray(32) { 1 }
+        val wire = reader.encrypted(generation, "example", key).copy(authorId = "writer")
+        expectFailure(EncryptedChatFailure.INVALID_MESSAGE) { reader.session.requestKey(generation) }
+        val request = reader.session.requestKey(generation, wire)
+        reader.session.close()
+        reader.session = reader.newSession()
+        reader.session.load()
+        val other = reader.grant(request, ByteArray(32) { 2 })
+        reader.session.ingest(listOf(request, other))
+        assertNull(reader.storage.readChatKey(reader.address(generation)))
+        assertEquals(EncryptedChatRequestStatus.REQUESTED, reader.session.state.value.requestStatus[generation])
+        assertEquals(request.uuid, reader.session.requestKey(generation, wire).uuid)
+        val correct = reader.grant(request, key).copy(authorId = "writer")
+        reader.session.ingest(listOf(correct))
+        assertEquals("example", (reader.session.decrypt(wire) as EncryptedChatPresentation.Text).text)
+    }
+
+    @Test fun fragmentGrantIsScopedToOneMessageAndCurrentMembers() = runBlocking {
+        val stream = UUID.randomUUID().toString()
+        val writer = Fixture("writer", "device1", stream)
+        val reader = Fixture("reader", "device2", stream)
+        for (f in listOf(writer, reader)) {
+            f.access = f.access.copy(currentKeyUuid = "", encrypted = false, fragmentsOnly = true,
+                rolesByUser = mapOf("reader" to "member", "writer" to "member"))
+            f.session.load()
+        }
+        val payload = writer.session.sealFragments(SecretFragments.Draft("start :::one::: and :::two::: end"))
+        val earlier = writer.session.sealFragments(SecretFragments.Draft(":::different:::"))
+        val parts = SecretFragments.parts(payload.content).mapNotNull { it.secret }
+        assertEquals(2, parts.size)
+        assertTrue(parts.all { it.key == payload.keyUuid && it.stream == stream })
+        assertNotEquals(payload.keyUuid, earlier.keyUuid)
+        assertNull(payload.asMessagePayloadUIO().keyUuid)
+        assertTrue(writer.sent.isEmpty())
+        fun wire(ref: SecretFragments.Ref) = reader.wire("row", "writer",
+            EncryptedChatPayload("e2ee", ref.key, ref.envelope))
+        assertTrue(reader.session.decrypt(wire(parts.first())) is EncryptedChatPresentation.Locked)
+        val request = reader.session.requestKey(payload.keyUuid, wire(parts.first()))
+        val unverified = reader.grant(request, ByteArray(32) { 3 })
+        writer.session.ingest(listOf(request, unverified))
+        assertEquals(EncryptedChatRequestOutcome.PENDING, writer.session.state.value.requests.single().outcome)
+        writer.access = writer.access.copy(rolesByUser = mapOf("writer" to "member"))
+        expectFailure(EncryptedChatFailure.FORBIDDEN) { writer.session.grantKey(request.uuid) }
+        writer.access = writer.access.copy(rolesByUser = reader.access.rolesByUser)
+        val grant = writer.session.grantKey(request.uuid)
+        reader.session.ingest(listOf(grant))
+        assertEquals(listOf("one", "two"), parts.map {
+            (reader.session.decrypt(wire(it)) as EncryptedChatPresentation.Text).text
+        })
+        val other = requireNotNull(SecretFragments.parts(earlier.content).single().secret)
+        assertTrue(reader.session.decrypt(wire(other)) is EncryptedChatPresentation.Locked)
+        expectFailure(EncryptedChatFailure.FORBIDDEN) { writer.session.encryptText("ordinary") }
+        expectFailure(EncryptedChatFailure.FORBIDDEN) { writer.session.rotate() }
+        writer.session.removeLocalKey(payload.keyUuid)
+        expectFailure(EncryptedChatFailure.MISSING_KEY) { writer.session.sendFragments(payload) { Unit } }
+    }
+
+    private inner class Fixture(user: String = "reader", device: String = "android", stream: String = "stream") {
+        val scope = this@EncryptedChatSessionTest.scope.copy(userId = user, deviceId = device, streamId = stream)
         val keyScope = ChatKeyScope(ChatKeyOwner(scope.server, scope.projectId, scope.userId), scope.deviceId)
         val storage = MemoryChatStorage()
         var access = EncryptedChatAccess(scope, "generation", "owner", mapOf("administrator" to "administrator"))

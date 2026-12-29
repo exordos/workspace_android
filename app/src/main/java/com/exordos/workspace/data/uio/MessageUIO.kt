@@ -1,5 +1,6 @@
 package com.exordos.workspace.data.uio
 
+import com.exordos.workspace.data.SecretFragments
 import androidx.room3.ColumnTypeConverter
 import androidx.room3.Dao
 import androidx.room3.Delete
@@ -90,7 +91,7 @@ data class MessageUIO(
         if (snapshotHeader?.groupValues?.get(1)?.isNotBlank() == true) return forwardedLabel
         return asQuotedMessages().lastOrNull()?.text.orEmpty().ifBlank {
             if (containsQuotedMessages()) forwardedLabel else payload.content
-        }
+        }.let(SecretFragments::redact)
     }
 }
 
@@ -156,7 +157,7 @@ data class LastMessageUIO(
         if (snapshotHeader?.groupValues?.get(1)?.isNotBlank() == true) return forwardedLabel
         return asQuotedMessages().lastOrNull()?.text.orEmpty().ifBlank {
             if (containsQuotedMessages()) forwardedLabel else payload.content
-        }
+        }.let(SecretFragments::redact)
     }
 }
 

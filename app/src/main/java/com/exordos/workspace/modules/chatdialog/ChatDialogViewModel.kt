@@ -1,5 +1,6 @@
 package com.exordos.workspace.modules.chatdialog
 
+import com.exordos.workspace.data.SecretFragments
 import com.exordos.workspace.data.remote.dto.UploadFileResponseData
 
 import android.content.Context
@@ -127,7 +128,32 @@ class ChatDialogViewModel(
     private fun encryptionAction(block: suspend () -> Unit) { viewModelScope.launch {
         try { block() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { }
     } }
+    private fun fragmentWire(row: MessageUIO, ref: SecretFragments.Ref): MessageUIO {
+        check(row.streamUuid == chatId && row.topicUuid == topicUuid && ref.stream == chatId)
+        check(row.payload.kind == "markdown" && row.originalEncryptedPayload == null)
+        check(SecretFragments.parts(row.payload.content).any { it.secret == ref })
+        return row.copy(payload = MessagePayloadUIO("e2ee", ref.envelope, ref.key))
+    }
+
+    internal suspend fun revealSecret(row: MessageUIO, ref: SecretFragments.Ref): EncryptedChatPresentation =
+        encryptionRuntime.presentation(fragmentWire(row, ref))
+
+    internal fun requestSecretKey(row: MessageUIO, ref: SecretFragments.Ref) = encryptionAction {
+        encryptionRuntime.requestKey(ref.key, fragmentWire(row, ref))
+    }
+
     fun requestEncryptionKey(keyUuid: String) = encryptionAction {
+        if (encryptedChatState.value.fragmentsOnly) {
+            // A retry from the service row must also have a local envelope to authenticate.
+            val wire = topicMessages.first().firstNotNullOfOrNull { row ->
+                if (row.payload.kind != "markdown" || row.originalEncryptedPayload != null) return@firstNotNullOfOrNull null
+                SecretFragments.parts(row.payload.content).firstOrNull {
+                    it.secret?.key == keyUuid && it.secret.stream == chatId
+                }?.secret?.let { fragmentWire(row, it) }
+            } ?: run { messageDeletion.showActionError(R.string.secret_failed); return@encryptionAction }
+            encryptionRuntime.requestKey(keyUuid, wire)
+            return@encryptionAction
+        }
         val recovery = storedMessages.first().firstOrNull {
             it.streamUuid == chatId && it.payload.keyUuid == keyUuid && it.payload.kind == "e2ee" &&
                 (encryptedPresentations.value[it.uuid] as? EncryptedChatPresentation.Locked)?.invalidCiphertext == true
@@ -224,7 +250,7 @@ class ChatDialogViewModel(
 
     private var possibleMessage: MessageUIO? = null
     private var encryptedSendIntent: Pair<String, String>? = null
-    private val uploadedAttachments = mutableMapOf<String, UploadFileResponseData>()
+    private val uploadedAttachments = mutableMapOf<AttachedUri, UploadFileResponseData>()
 
 
     internal val forwardSession = ForwardSessionStore()
@@ -505,6 +531,7 @@ class ChatDialogViewModel(
     }
 
     fun removeAttachedUri(attachedUri: AttachedUri) {
+        uploadedAttachments.remove(attachedUri)
         _uriList.update { current -> current - attachedUri }
     }
 
@@ -537,6 +564,10 @@ class ChatDialogViewModel(
     }
 
     fun onEditMessageClicked(message: MessageUIO) {
+        if (message.payload.content.contains("urn:secret:", true)) {
+            messageDeletion.showActionError(R.string.secret_edit)
+            return
+        }
         _currentQuotedMessage.update { null }
         _quotedMessages.update { emptyList() }
         if (message.uuid != "") {
@@ -638,8 +669,52 @@ class ChatDialogViewModel(
         }
     }
 
+    /** Capture the editor before the first suspension. Reply text is mutable, so
+     * compare against the immutable blocks that actually went on the wire. */
+    private inner class ComposerSubmission {
+        val attachments = _uriList.value
+        private val submittedText = mentions.text
+        private val replies = _quotedMessages.value
+        private val edit = editingMessage
+        private val savedDraft = drafts.value.firstOrNull { it.streamUuid == chatId && it.topicUuid == topicUuid }
+        val draft = if (replies.isEmpty()) SecretFragments.Draft(submittedText) else {
+            SecretFragments.Draft(replies.map { reply ->
+                val author = getUser(reply.message.authorUuid)?.displayableName() ?: "user"
+                val quote = "[$author](urn:quote:${reply.message.uuid})\n\n"
+                SecretFragments.Block(reply.text, quote)
+            })
+        }
+
+        suspend fun acknowledge(queued: Boolean = false) {
+            attachments.forEach { uploadedAttachments.remove(it) }
+            _uriList.update { current -> current.filterNot { item -> attachments.any { it === item } } }
+            val active = _currentQuotedMessage.value
+            val remaining = _quotedMessages.value.filterNot { reply ->
+                val index = replies.indexOfFirst { it === reply }
+                index >= 0 && reply.text == draft.blocks[index].text &&
+                    (reply !== active || mentions.text == reply.text)
+            }
+            _quotedMessages.value = remaining
+            if (active != null && remaining.none { it === active }) {
+                val next = remaining.lastOrNull()
+                _currentQuotedMessage.value = next
+                mentions.setText(next?.text.orEmpty())
+            } else if (active == null && replies.isEmpty() && editingMessage === edit && mentions.text == submittedText) {
+                mentions.setText("")
+                editingMessage = null
+                _editingMessageBackupText.value = null
+            }
+            if (!queued && savedDraft != null && editingMessage == null && remaining.isEmpty() &&
+                mentions.text.isEmpty() && _uriList.value.isEmpty()) {
+                deleteSubmittedDraft(savedDraft)
+            }
+        }
+    }
+
     suspend fun sendMessage(context: Context) {
-        val attachmentList = _uriList.value
+        val submission = ComposerSubmission()
+        val attachmentList = submission.attachments
+        val draft = submission.draft
         val currentStream = repo.streamDao.findByUuid(chatId)
         if (currentStream == null) { messageDeletion.showActionError(R.string.chat_send_unavailable); return }
         val encrypted = currentStream.encryption
@@ -647,22 +722,15 @@ class ChatDialogViewModel(
             messageDeletion.showActionError(R.string.encrypted_chat_error)
             return
         }
-        var messageText = ""
-        val baseText = if (quotedMessages.value.isEmpty()) {
-            mentions.text
-        } else {
-            val quotedMessagesStrings = quotedMessages.value.map {
-                val author = getUser(it.message.authorUuid)
-                "[${author?.displayableName() ?: "user"}](urn:quote:${it.message.uuid})\n\n${it.text}"
-            }
-            val resultString = quotedMessagesStrings.joinToString("\n\n")
-            resultString
+        if (!encrypted && !draft.valid) {
+            messageDeletion.showActionError(R.string.secret_invalid)
+            return
         }
+        val retainUploads = encrypted || draft.hasSecrets
         var attachmentsSuffix = ""
         for (attachment in attachmentList) {
-            val attachmentKey = "${attachment.uri}:${attachment.fileName}:${attachment.type}"
             val response = try {
-                uploadedAttachments[attachmentKey]?.let { ApiResult.Success(it) }
+                uploadedAttachments[attachment]?.takeIf { retainUploads }?.let { ApiResult.Success(it) }
                     ?: client.uploadStreamFile(attachment.fileName, context, attachment.uri, chatId)
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -672,7 +740,7 @@ class ChatDialogViewModel(
             }
             when(response) {
                 is ApiResult.Success -> {
-                    if (encrypted) uploadedAttachments[attachmentKey] = response.value
+                    if (retainUploads && attachment in _uriList.value) uploadedAttachments[attachment] = response.value
                     val label = escapeAttachmentLabel(response.value.name)
                     attachmentsSuffix += "[$label](urn:${attachment.type}:${response.value.uuid})\n\n"
                 }
@@ -682,42 +750,41 @@ class ChatDialogViewModel(
                 }
             }
         }
-        messageText += baseText
-        if (!attachmentsSuffix.isEmpty()) {
-            messageText += "\r\n"
-            messageText += attachmentsSuffix
-        }
-        if (messageText.isBlank()) return
-        sendTextMessage(messageText, queue = attachmentList.isEmpty(), submittedAttachments = attachmentList)
+        val attachments = if (attachmentsSuffix.isEmpty()) "" else "\r\n$attachmentsSuffix"
+        sendDraft(draft.copy(attachments = attachments), queue = attachmentList.isEmpty(), submission = submission)
     }
 
+    suspend fun sendTextMessage(messageText: String) = sendDraft(SecretFragments.Draft(messageText))
+
     @OptIn(ExperimentalUuidApi::class)
-    suspend fun sendTextMessage(
-        messageText: String,
+    private suspend fun sendDraft(
+        draft: SecretFragments.Draft,
         queue: Boolean = false,
-        submittedAttachments: List<AttachedUri> = emptyList(),
+        submission: ComposerSubmission? = null,
     ) {
+        val messageText = draft.markdown()
+        if (messageText.isBlank()) return
         val currentStream = repo.streamDao.findByUuid(chatId)
         if (currentStream == null) { messageDeletion.showActionError(R.string.chat_send_unavailable); return }
-        if (currentStream.encryption) {
+        val fragments = !currentStream.encryption && draft.hasSecrets
+        if (fragments && !draft.valid) {
+            messageDeletion.showActionError(R.string.secret_invalid)
+            return
+        }
+        if (currentStream.encryption || fragments) {
             try {
                 val digest = MessageDigest.getInstance("SHA-256").digest(messageText.toByteArray()).joinToString("") { "%02x".format(it) }
                 val intent = encryptedSendIntent?.takeIf { it.first == digest }
                     ?: (digest to UUID.randomUUID().toString()).also { encryptedSendIntent = it }
-                encryptionRuntime.sendText(messageText, canonicalUuid = intent.second)
+                if (fragments) encryptionRuntime.sendFragments(draft, intent.second)
+                else encryptionRuntime.sendText(messageText, canonicalUuid = intent.second)
                 encryptedSendIntent = null
-                uploadedAttachments.clear()
-                mentions.setText("")
-                _uriList.value = emptyList()
-                editingMessage = null
-                _editingMessageBackupText.value = null
-                _currentQuotedMessage.value = null
-                _quotedMessages.value = emptyList()
-                deleteCurrentTopicDraftIfNeeded()
-            } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { }
+                submission?.acknowledge()
+            } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) {
+                if (fragments) messageDeletion.showActionError(R.string.secret_failed)
+            }
             return
         }
-        val submittedText = mentions.text
         val userId = repo.currentUser.value?.uuid
         val uuid: Uuid = Uuid.random()
         val timestamp = WorkspaceDateTime.apiTimestamp()
@@ -753,31 +820,16 @@ class ChatDialogViewModel(
                 uuid = response.value.uuid, topicUuid = response.value.topicUuid,
             ))
         }
-        if (mentions.text == submittedText) mentions.setText("")
-        _uriList.update { current -> current - submittedAttachments }
-        editingMessage = null
-        _editingMessageBackupText.value = null
-        _currentQuotedMessage.update { null }
-        _quotedMessages.update { emptyList() }
+        submission?.acknowledge(queued = queue)
         // The text is durable now. Let the user compose again while delivery runs.
         if (queue) viewModelScope.launch(Dispatchers.IO) { repo.flushOutbox() }
-        else deleteCurrentTopicDraftIfNeeded()
     }
 
-    suspend fun deleteCurrentTopicDraftIfNeeded() {
-        val draft = drafts.value.firstOrNull { it.streamUuid == chatId && it.topicUuid == topicUuid }
-        if (draft != null) {
-            val response = client.performRequest(DeleteDraftRequest(draft.uuid, draft.revision))
-            when (response) {
-                is ApiResult.Success -> {
-                    repo.removeDraft(draft)
-                }
-
-                is ApiResult.Error -> {
-
-                }
-            }
-        }
+    private suspend fun deleteSubmittedDraft(draft: DraftUIO) {
+        fun unchanged() = drafts.value.any { it.uuid == draft.uuid && it.revision == draft.revision }
+        if (!unchanged()) return
+        val response = client.performRequest(DeleteDraftRequest(draft.uuid, draft.revision))
+        if (response is ApiResult.Success && unchanged()) repo.removeDraft(draft)
     }
 
     suspend fun sendEditMessage(messageUuid: String, messageText: String) {
@@ -790,6 +842,10 @@ class ChatDialogViewModel(
                 _editingMessageBackupText.value = null
                 mentions.setText("")
             } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { }
+            return
+        }
+        if (SecretFragments.MARKER in messageText) {
+            messageDeletion.showActionError(R.string.secret_edit)
             return
         }
         val editMessageRequest = EditMessageRequest(messageUuid, messageText)

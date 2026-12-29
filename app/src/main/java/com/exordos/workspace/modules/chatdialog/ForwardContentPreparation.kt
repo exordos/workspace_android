@@ -1,5 +1,6 @@
 package com.exordos.workspace.modules.chatdialog
 
+import com.exordos.workspace.data.SecretFragments
 import android.content.Context
 import io.ktor.http.ContentType
 import java.io.File
@@ -53,7 +54,7 @@ internal class ForwardContentPreparation(
         suspend fun render(content: String, visited: Set<String>, depth: Int): String {
             if (depth > 8) throw ForwardPreparationFailure(R.string.forward_quotes_too_deep)
             val result = mutableListOf<String>()
-            for (element in MarkdownPayloadParser.parse(content)) {
+            for (element in MarkdownPayloadParser.parse(SecretFragments.redact(content))) {
                 if (++nodes > 256) throw ForwardPreparationFailure(R.string.forward_too_much_data)
                 result += when (element) {
                     is MessageElement.PlainText -> element.text

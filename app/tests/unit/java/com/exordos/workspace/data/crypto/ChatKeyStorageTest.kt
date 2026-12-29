@@ -168,6 +168,20 @@ class ChatKeyStorageTest {
         assertArrayEquals(key, store.readChatKey(address))
     }
 
+    @Test fun fragmentRequestRetainsEnvelopeWithoutAuthorizingKeyReplacement() {
+        val envelope = ByteArray(64) { 7 }
+        assertTrue(store.writePendingRequest(address, pending("fragment", envelope)))
+        val reopened = ChatKeyStorageImpl(records)
+        val restored = reopened.listPendingRequests(address).single()
+        assertArrayEquals(envelope, restored.recoveryEnvelope)
+        assertNull(restored.previousGroupKey)
+        assertTrue(reopened.writeChatKey(address, key))
+        expectConflict {
+            reopened.completeGrant(address, "fragment", "request-fragment", "response", ByteArray(32) { 9 })
+        }
+        assertArrayEquals(key, reopened.readChatKey(address))
+    }
+
     @Test fun repairRequiresUnchangedOriginalKeyAndExplicitRecoveryProbe() {
         store.writeChatKey(address, key)
         val corrected = ByteArray(32) { 9 }

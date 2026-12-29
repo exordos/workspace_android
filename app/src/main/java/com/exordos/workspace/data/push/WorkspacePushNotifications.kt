@@ -14,6 +14,7 @@
 
 package com.exordos.workspace.data.push
 
+import com.exordos.workspace.data.SecretFragments
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -77,7 +78,7 @@ internal class WorkspacePushNotifications(private val context: Context, private 
                     preview.epoch_version, preview.epoch_generation)
                 if (alert != null) {
                     onUpdate(route)
-                    if (inbox.resolve(route.identity) != null) previews[route.identity] = preview else previews.remove(route.identity)
+                    if (inbox.resolve(route.identity) != null) previews[route.identity] = preview.copy(text = SecretFragments.redact(preview.text)) else previews.remove(route.identity)
                     render(if (alert) route.identity else null)
                 }
                 accepted = true

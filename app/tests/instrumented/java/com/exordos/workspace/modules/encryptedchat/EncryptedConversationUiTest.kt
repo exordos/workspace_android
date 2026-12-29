@@ -1,5 +1,7 @@
 package com.exordos.workspace.modules.encryptedchat
 
+import com.exordos.workspace.data.SecretFragments
+import com.exordos.workspace.data.uio.MessageElement
 import com.exordos.workspace.data.uio.toUio
 import android.graphics.Bitmap
 import android.widget.TextView
@@ -8,6 +10,9 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.net.Uri
 import android.os.SystemClock
+import android.text.Spanned
+import android.text.TextPaint
+import android.text.style.MetricAffectingSpan
 import android.graphics.Rect
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.ViewTreeObserver
@@ -47,6 +52,8 @@ import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.isDisplayed
+import androidx.compose.ui.test.isEnabled
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule as createQueuedAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -92,6 +99,7 @@ import io.ktor.serialization.kotlinx.json.json
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
@@ -137,6 +145,7 @@ import com.exordos.workspace.data.remote.dto.UserResponseData
 import com.exordos.workspace.modules.chatdialog.AttachmentStorage
 import com.exordos.workspace.modules.chatdialog.ChatDialogScreen
 import com.exordos.workspace.modules.chatdialog.ChatDialogViewModel
+import com.exordos.workspace.modules.chatdialog.MarkdownPayloadParser
 import com.exordos.workspace.ui.theme.DarkWorkspaceColorsPalette
 import com.exordos.workspace.ui.theme.LightWorkspaceColorsPalette
 import com.exordos.workspace.ui.theme.WokspaceTheme
@@ -593,6 +602,223 @@ class EncryptedConversationUiTest {
         waitForText(text)
         compose.onAllNodes(placeholder, useUnmergedTree = true).assertCountEquals(0)
         capture("revision-unlocked-conversation-bubbles")
+    }
+
+    private suspend fun showOrdinaryConversation() {
+        fixture.stream = fixture.stream.copy(encryption = false, currentEncryptionKeyUuid = null)
+        chat.repo.updateStream(fixture.stream.toUio())
+        for (row in fixture.messages) chat.repo.removeMessage(row.uuid)
+        fixture.messages.clear()
+        showConversation()
+        compose.waitUntil(10_000) { chat.stream.value?.encryption == false }
+    }
+
+    private fun attachDocument(name: String) {
+        val document = File(directory, name).apply { writeText("Synthetic document") }
+        chat.addUri(Uri.fromFile(document), document.name, "file")
+    }
+
+    @Test fun pairedMarkersInFilenameStayInOrdinaryAttachment() = runBlocking {
+        checkMarkerFilename("report:::2026:::pdf", "")
+    }
+
+    @Test fun unpairedMarkerInFilenameDoesNotBlockSecretDraft() = runBlocking {
+        checkMarkerFilename("report:::2026.pdf", ":::private draft:::")
+    }
+
+    private suspend fun checkMarkerFilename(filename: String, draft: String) {
+        showOrdinaryConversation()
+        withContext(Dispatchers.Main) {
+            chat.mentions.setText(draft)
+            attachDocument(filename)
+            chat.sendMessage(InstrumentationRegistry.getInstrumentation().targetContext)
+        }
+        assertEquals(1, fixture.uploads)
+        assertEquals(1, fixture.sentPayloads.size)
+        val markdown = fixture.sentPayloads.single().content
+        assertFalse(markdown.contains("private draft"))
+        val files = MarkdownPayloadParser.parse(markdown).filterIsInstance<MessageElement.File>()
+        assertEquals(listOf(filename), files.map { it.fileName })
+        assertEquals(if (draft.isBlank()) 0 else 1, SecretFragments.parts(markdown).count { it.secret != null })
+        assertTrue(chat.uriList.value.isEmpty())
+    }
+
+    @Test fun fragmentRetryKeepsUploadAndPlacementAfterLostReceipt(): Unit = runBlocking {
+        showOrdinaryConversation()
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        fixture.loseMessageReceipt = true
+        withContext(Dispatchers.Main) {
+            chat.mentions.setText(":::retry example:::")
+            attachDocument("first.txt")
+            chat.sendMessage(context)
+        }
+        val accepted = fixture.messages.single()
+        assertTrue(accepted.uuid in fixture.requestedMessageUuids)
+        assertEquals("first.txt", chat.uriList.value.single().fileName)
+        fixture.loseMessageReceipt = false
+        withContext(Dispatchers.Main) { chat.sendMessage(context) }
+        assertEquals(1, fixture.uploads)
+        assertEquals(2, fixture.sentBodies.size)
+        assertEquals(fixture.sentBodies.first(), fixture.sentBodies.last())
+        assertEquals(listOf(accepted.uuid), fixture.messages.map { it.uuid }.distinct())
+        assertTrue(chat.uriList.value.isEmpty())
+    }
+
+    @Test fun fragmentReceiptKeepsChangedAndNewReplies(): Unit = runBlocking {
+        val targets = fixture.messages.mapIndexed { index, row ->
+            row.copy(payload = MessageResponsePayload("markdown", "target $index")).toUio()
+        }
+        showOrdinaryConversation()
+        val gate = CountDownLatch(1)
+        fixture.nextMessageResponseGate = gate
+        val send = async(Dispatchers.Main) {
+            chat.mentions.setText(":::submitted:::")
+            chat.onQuoteMessageClicked(targets[0])
+            chat.onAddQuoteMessageClicked(targets[1])
+            chat.onMentionsChange(TextFieldValue("second"))
+            chat.sendMessage(InstrumentationRegistry.getInstrumentation().targetContext)
+        }
+        try {
+            compose.waitUntil(10_000) { fixture.sentPayloads.any { it.kind == "markdown" } }
+            withContext(Dispatchers.Main) {
+                chat.onMentionsChange(TextFieldValue("second edited"))
+                chat.onAddQuoteMessageClicked(targets[2])
+                chat.onMentionsChange(TextFieldValue("third"))
+                chat.onAddQuoteMessageClicked(targets[3])
+                chat.onMentionsChange(TextFieldValue("fourth"))
+            }
+        } finally { gate.countDown() }
+        send.await()
+        assertTrue(fixture.sentBodies.none { "submitted" in it || "second edited" in it })
+        val remaining = chat.quotedMessages.value
+        assertEquals(targets.drop(1).map { it.uuid }, remaining.map { it.message.uuid })
+        assertEquals(listOf("second edited", "third", "fourth"), remaining.map { it.text })
+        assertTrue(chat.currentQuotedMessage.value === remaining.last())
+        assertEquals("fourth", chat.mentions.text)
+    }
+
+    @Test fun fragmentReceiptPreservesNewEditEvenWithSameText(): Unit = runBlocking {
+        val text = ":::same:::"
+        val target = fixture.messages.last().copy(payload = MessageResponsePayload("markdown", text)).toUio()
+        showOrdinaryConversation()
+        val gate = CountDownLatch(1)
+        fixture.nextMessageResponseGate = gate
+        val send = async(Dispatchers.Main) {
+            chat.mentions.setText(text)
+            chat.sendMessage(InstrumentationRegistry.getInstrumentation().targetContext)
+        }
+        try {
+            compose.waitUntil(10_000) { fixture.sentPayloads.any { it.kind == "markdown" } }
+            withContext(Dispatchers.Main) { chat.onEditMessageClicked(target) }
+        } finally { gate.countDown() }
+        send.await()
+        assertEquals(target.uuid, chat.editingMessage?.uuid)
+        assertEquals(text, chat.editingMessageBackupText.value)
+        assertEquals(text, chat.mentions.text)
+    }
+
+    @Test fun fragmentReceiptPreservesNextAttachment(): Unit = runBlocking {
+        showOrdinaryConversation()
+        val gate = CountDownLatch(1)
+        fixture.nextMessageResponseGate = gate
+        val send = async(Dispatchers.Main) {
+            chat.mentions.setText(":::first example:::")
+            attachDocument("submitted.txt")
+            chat.sendMessage(InstrumentationRegistry.getInstrumentation().targetContext)
+        }
+        try {
+            compose.waitUntil(10_000) { fixture.sentPayloads.any { it.kind == "markdown" } }
+            withContext(Dispatchers.Main) {
+                chat.mentions.setText("next draft")
+                attachDocument("next.txt")
+            }
+        } finally { gate.countDown() }
+        send.await()
+        assertEquals("next draft", chat.mentions.text)
+        assertEquals(listOf("next.txt"), chat.uriList.value.map { it.fileName })
+    }
+
+    @Test fun publicMarkdownKeepsEmphasisAcrossSecret(): Unit = runBlocking {
+        showOrdinaryConversation()
+        withContext(Dispatchers.Main) {
+            chat.mentions.setText("**before :::private word::: after**")
+            chat.sendMessage(InstrumentationRegistry.getInstrumentation().targetContext)
+        }
+        compose.waitUntil(10_000) { compose.onAllNodes(hasTestTag("secret-control")).fetchSemanticsNodes().isNotEmpty() }
+        val publicText = "before 🔒 after"
+        waitForText(publicText)
+        onView(withText(publicText)).check { view, failure ->
+            if (failure != null) throw failure
+            val styled = (view as TextView).text as Spanned
+            val bold = styled.getSpans(0, styled.length, MetricAffectingSpan::class.java).any { span ->
+                val paint = TextPaint()
+                span.updateMeasureState(paint)
+                styled.getSpanStart(span) == 0 && styled.getSpanEnd(span) == styled.length &&
+                    (paint.isFakeBoldText || paint.typeface?.isBold == true)
+            }
+            assertTrue("Expected one bold span across both public parts", bold)
+        }
+        compose.onNodeWithText("private word").assertDoesNotExist()
+        val control = compose.onNode(hasTestTag("secret-control") and isEnabled())
+        compose.waitUntil(10_000) { control.isDisplayed() }
+        control.performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitUntil(10_000) { compose.onAllNodes(hasText("private word")).fetchSemanticsNodes().isNotEmpty() }
+        waitForText(publicText)
+    }
+
+    @Test fun adjacentSecretsKeepWhitespaceAndControlOrder(): Unit = runBlocking {
+        showOrdinaryConversation()
+        withContext(Dispatchers.Main) {
+            chat.mentions.setText(":::one::: :::two:::")
+            chat.sendMessage(InstrumentationRegistry.getInstrumentation().targetContext)
+        }
+        waitForText("🔒1 🔒2")
+        val controls = compose.onAllNodes(hasTestTag("secret-control") and isEnabled())
+        compose.waitUntil(10_000) { controls.fetchSemanticsNodes().size == 2 }
+        controls[1].assertIsDisplayed().performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitUntil(10_000) { compose.onAllNodes(hasText("two")).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("one").assertDoesNotExist()
+    }
+
+    @Test fun typedSnapshotFragmentRevealsOnlyOnTap(): Unit = runBlocking {
+        showOrdinaryConversation()
+        withContext(Dispatchers.Main) {
+            chat.mentions.setText("> **Example**:\n> :::snapshot example:::")
+            chat.sendMessage(InstrumentationRegistry.getInstrumentation().targetContext)
+        }
+        assertTrue(fixture.sentPayloads.single().content.startsWith("> **Example**:\n> ["))
+        assertTrue(fixture.sentBodies.none { "snapshot example" in it })
+        // The snapshot header can appear before the action is enabled, while the
+        // new row is still being positioned. Target the enabled action in this card.
+        val control = compose.onNode(hasTestTag("secret-control") and isEnabled())
+        compose.waitUntil(10_000) { control.isDisplayed() && compose.onNodeWithText("Example").isDisplayed() }
+        compose.onNodeWithText("snapshot example").assertDoesNotExist()
+        control.performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitUntil(10_000) { compose.onAllNodes(hasText("snapshot example")).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("snapshot example").assertIsDisplayed()
+    }
+
+    @Test fun ordinarySecretComposerSendsOnlyAnEnvelopeAndRevealsOnTap(): Unit = runBlocking {
+        showOrdinaryConversation()
+        val editor = compose.onNodeWithTag("message-composer-input")
+        editor.performClick().performTextInput("Public ")
+        closeSoftKeyboard()
+        compose.onNodeWithTag("message-composer-attach").performClick()
+        compose.onNodeWithTag("insert-secret").performClick()
+        editor.performTextInput("private example")
+        compose.runOnIdle { assertEquals("Public :::private example:::", chat.mentions.text) }
+        clickComposerSendAfterImeLayout("Send")
+        compose.waitUntil(15_000) { fixture.sentPayloads.any { it.kind == "markdown" } && chat.mentions.text.isEmpty() }
+        closeSoftKeyboard()
+        assertTrue(fixture.sentBodies.none { "private example" in it || ":::" in it })
+        assertTrue(fixture.sentPayloads.single { it.kind == "markdown" }.content.startsWith("Public ["))
+        compose.waitUntil(10_000) { compose.onAllNodes(hasTestTag("secret-control")).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("private example").assertDoesNotExist()
+        compose.onNodeWithTag("secret-control").performClick()
+        compose.waitUntil(10_000) { compose.onAllNodes(hasText("private example")).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("private example").assertIsDisplayed()
+        compose.onNodeWithTag("secret-control").performClick()
+        compose.onNodeWithText("private example").assertDoesNotExist()
     }
 
     @Test fun fullConversationRetainsComposerAttachmentsReplyEditSelectionAndReactions() = runBlocking {
@@ -1182,6 +1408,7 @@ internal class EncryptedConversationServer : Closeable {
     @Volatile var failNextInvitation = false
     @Volatile var nextCreationStatus: Int? = null
     @Volatile var dropNextCreationResponse = false
+    @Volatile var loseMessageReceipt = false
     @Volatile var nextMessageStatus: Int? = null
     @Volatile var nextMessageResponseGate: CountDownLatch? = null
     @Volatile var beforeImageResponse: (() -> Unit)? = null
@@ -1298,6 +1525,7 @@ internal class EncryptedConversationServer : Closeable {
                 val requested = URI(route).rawQuery.orEmpty().split('&').filter { it.substringBefore('=').startsWith("uuid") }
                     .map { URLDecoder.decode(it.substringAfter('='), "UTF-8") }
                 requestedMessageUuids.addAll(requested)
+                if (loseMessageReceipt && requested.isNotEmpty()) { respondError(connection, 503); return }
                 val found = if (requested.isEmpty()) messages else (messages + referencedMessages).filter { it.uuid in requested }
                 respond(connection, Json.encodeToString(found
                     .map { it.copy(isOwn = it.authorUuid == requestingUser) }))
@@ -1314,7 +1542,8 @@ internal class EncryptedConversationServer : Closeable {
                 val canonical = request.getValue("uuid").jsonPrimitive.content
                 val created = message(encryptedMessagePlacementUuid(TOPIC, canonical), payload, requestingUser)
                 if (payload.kind == "key_announced") stream = stream.copy(currentEncryptionKeyUuid = payload.keyUuid)
-                messages += created
+                if (messages.none { it.uuid == created.uuid }) messages += created
+                if (loseMessageReceipt) { respondError(connection, 503); return }
                 nextMessageResponseGate?.let { gate ->
                     nextMessageResponseGate = null
                     check(gate.await(5, TimeUnit.SECONDS)) { "Expected release of the synthetic message response" }
@@ -1378,6 +1607,7 @@ internal class EncryptedConversationServer : Closeable {
     private fun acceptPayload(connection: Socket, payload: JsonObject): Boolean {
         val kind = (payload["kind"] as? JsonPrimitive)?.contentOrNull.orEmpty()
         val required = when (kind) {
+            "markdown" -> if (!stream.encryption) setOf("kind", "content") else emptySet()
             "e2ee" -> setOf("kind", "key_uuid", "content")
             "key_request" -> setOf("kind", "key_uuid", "device_id", "device_name", "public_key")
             "key_grant" -> setOf("kind", "key_uuid", "request_message_uuid", "sender_device_id", "recipient_device_id", "content")

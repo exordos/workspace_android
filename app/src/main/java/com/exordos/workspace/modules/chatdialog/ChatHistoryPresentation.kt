@@ -45,9 +45,9 @@ internal fun deriveChatHistoryPresentation(
     val ownRequests = mutableSetOf<OwnGenerationRequestKey>()
     val keyRequestsByUuid = mutableMapOf<String, MessageUIO>()
     val deviceId = encryption.deviceId
-    if (encrypted) {
+    if (encrypted || encryption.fragmentsOnly) {
         (messagePool.asSequence() + topicHistories.values.asSequence().flatten() + visibleMessages.orEmpty().asSequence())
-            .filter { it.payload.kind == "key_request" }
+            .filter { it.payload.kind == "key_request" && (encrypted || it.streamUuid == streamUuid) }
             .forEach { message ->
                 if (message.streamUuid == streamUuid) {
                     keyRequestsByUuid[message.uuid.lowercase()] = message
