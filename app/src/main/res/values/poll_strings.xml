@@ -1,0 +1,32 @@
+<resources>
+    <string name="poll_create">Create poll</string>
+    <string name="poll_send">Publish</string>
+    <string name="poll_question">Question %1$d</string>
+    <string name="poll_option">Option %1$d</string>
+    <string name="poll_add_option">Add option</string>
+    <string name="poll_remove">Remove</string>
+    <string name="poll_add_question">Add question</string>
+    <string name="poll_remove_question">Remove question</string>
+    <string name="poll_correct">Correct answer</string>
+    <string name="poll_anonymous">Anonymous poll</string>
+    <string name="poll_public_names">Participants can see who voted</string>
+    <string name="poll_multiple">Multiple answers</string>
+    <string name="poll_revote">Allow changing answers</string>
+    <string name="poll_always">Show results before voting</string>
+    <string name="poll_allow_add">Allow participants to add options</string>
+    <string name="poll_deadline">Set deadline</string>
+    <string name="poll_until">Closes %1$s</string>
+    <string name="poll_closed">Poll closed</string>
+    <string name="poll_close">Close poll</string>
+    <string name="poll_confirm_close">Close this poll permanently?</string>
+    <string name="poll_cancel">Cancel</string>
+    <string name="poll_save">Save</string>
+    <string name="poll_settings">Poll settings</string>
+    <string name="poll_failed">Could not update the poll. Check your connection and try again.</string>
+    <string name="poll_missing">Poll unavailable</string>
+    <string name="poll_voters">Voters (%1$d)</string>
+    <string name="poll_load_more">Show more</string>
+    <string name="poll_done">Done</string>
+    <string name="poll_limits">Enter a question and at least two answers. Set a future deadline or leave it empty.</string>
+    <string name="poll_after">Results will appear after you answer</string>
+</resources>

@@ -131,3 +131,30 @@ local debug builds disable automatic report collection. The integration does not
 add a reporting control or test-crash action to the user interface. Deployment
 and first cloud report verification remain release acceptance steps described in
 [development](development.md#crash-reporting).
+
+## Polls
+
+Open the attachment menu in an ordinary conversation and choose **Create poll**.
+Add up to 20 questions with 2–20 options each. The editor supports correct
+answers, multiple choices, anonymity, changes to votes, a deadline, permission
+to add options and results shown either immediately or after voting.
+Creating a poll leaves any unsent chat text in the composer.
+
+Each tap submits one choice. The card changes after the server confirms the
+vote. In a multiple-choice poll without revoting, a voter can still select
+additional options. Each question has its own visibility and selection state.
+Anonymous polls never offer voter lookup. On public polls, tap the voter count
+to load names for a visible result. Forwarding creates a plain snapshot of
+the visible results. It does not create another vote.
+
+The author, owner, administrators and moderators can update the deadline,
+change who can add options and close a poll. A closed poll is read-only.
+The client stores the questions and personalized state together. Previously
+cached rows gain these details on the next history refresh.
+
+Regression coverage includes PollMessageTest, PollMigrationTest, PollUiTest and
+the loopback vote in ChatHistoryLoadingUiTest. For cross-client acceptance,
+create an anonymous two-question poll on the web, vote on just one question
+on Android, verify the web update and reopen the conversation. Check that the
+other result stays hidden until voting or closing. Repeat in the other direction
+with a public poll, review voter names, then close it while the phone is offline.

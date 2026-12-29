@@ -34,6 +34,7 @@ import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.NavigationBarDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.res.stringResource
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -274,6 +275,12 @@ fun SendMessageView(
             },
         )
         val editing = viewModel.editingMessage != null
+        val stream by viewModel.stream.collectAsState()
+        val topics by viewModel.topics.collectAsState()
+        val canPoll = canSend && !editing && stream?.encryption == false && stream?.isArchived == false &&
+            topics.none { it.uuid == viewModel.topicUuid && it.isDone }
+        var showPoll by remember(viewModel) { mutableStateOf(false) }
+        if (canPoll && showPoll) PollEditor(viewModel) { showPoll = false }
         MessageComposerRow(
             value = viewModel.mentions.value,
             onValueChange = viewModel::onMentionsChange,
@@ -287,6 +294,7 @@ fun SendMessageView(
             visualTransformation = MentionVisualTransformation(SpanStyle(color = Color(0xFF1565C0))),
             leadingContent = {
                 AttachButton(
+                    onCreatePoll = if (canPoll) ({ showPoll = true }) else null,
                     onImagePicked = { uri -> viewModel.addUri(uri, getFileName(context, uri) ?: "image", "image") },
                     onPhotoTaken = { uri -> viewModel.addUri(uri, getFileName(context, uri) ?: "image.jpg", "image") },
                     onFilePicked = { uri, fileName -> viewModel.addUri(uri, fileName ?: "", "file") },
@@ -301,6 +309,7 @@ fun AttachButton(
     onImagePicked: (Uri) -> Unit,
     onPhotoTaken: (Uri) -> Unit,
     onFilePicked: (Uri, String?) -> Unit,
+    onCreatePoll: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     var menuExpanded by remember { mutableStateOf(false) }
@@ -371,6 +380,14 @@ fun AttachButton(
             expanded = menuExpanded,
             onDismissRequest = { menuExpanded = false }
         ) {
+            if (onCreatePoll != null) DropdownMenuItem(
+                text = { Text(stringResource(R.string.poll_create)) },
+                modifier = Modifier.testTag("poll-create"),
+                onClick = {
+                    menuExpanded = false
+                    onCreatePoll()
+                },
+            )
             DropdownMenuItem(
                 text = { Text("Pick image") },
                 onClick = {

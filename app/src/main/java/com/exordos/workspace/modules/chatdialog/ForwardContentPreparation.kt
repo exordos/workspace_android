@@ -258,6 +258,7 @@ private suspend fun uploadForwardFile(client: WorkspaceAPIClient, file: Prepared
 
 /** Wire ciphertext is never meaningful text for a snapshot or an external share. */
 internal fun requireForwardPlaintext(message: MessageUIO): MessageUIO {
+    if (message.poll != null) return message.copy(payload = MessagePayloadUIO("markdown", message.poll.summary()), poll = null)
     if (message.payload.kind != "markdown" || message.originalEncryptedPayload != null)
         throw ForwardPreparationFailure(R.string.forward_quoted_message_unavailable)
     return message
@@ -266,6 +267,7 @@ internal fun requireForwardPlaintext(message: MessageUIO): MessageUIO {
 /** Re-authorize even an existing UI projection: deleting its key must invalidate captured previews. */
 internal suspend fun presentForwardMessage(message: MessageUIO,
                                            decrypt: suspend (MessageUIO) -> String?): MessageUIO {
+    if (message.poll != null) return requireForwardPlaintext(message)
     val encrypted = message.originalEncryptedPayload
     if (encrypted == null && message.payload.kind == "markdown") return message
     val payload = encrypted ?: message.payload

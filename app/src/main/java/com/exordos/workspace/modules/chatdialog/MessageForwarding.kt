@@ -22,7 +22,8 @@ internal const val MAX_FORWARD_SOURCE_MESSAGES = 32
 internal fun isCanonicalForwardUuid(value: String): Boolean = parseCanonicalUuid(value) != null
 
 internal fun canForwardMessage(message: MessageUIO): Boolean =
-    isCanonicalForwardUuid(message.uuid) && message.authorUuid.isNotBlank() && message.payload.kind == "markdown"
+    isCanonicalForwardUuid(message.uuid) && message.authorUuid.isNotBlank() &&
+        (message.payload.kind == "markdown" || message.poll != null)
 
 /** Keep the supplied (conversation) order, never merge or silently discard sources. */
 internal fun buildWorkspaceForwardMarkdown(
