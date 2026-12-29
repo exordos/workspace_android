@@ -664,6 +664,25 @@ class EncryptedConversationUiTest {
             waitForText("Исправленный макет готов.")
             onView(withText("Макеты готовы, можно обсуждать.")).check(doesNotExist())
             assertEquals(head.payload, chat.repo.lastMessageDao.loadByIds(listOf(head.uuid)).single().payload)
+
+            // An edit can also use a different key while the catalog still references the first key.
+            val nextKey = UUID.randomUUID().toString()
+            val crypto = WorkspaceChatCrypto()
+            val group = crypto.createGroupKey()
+            try {
+                val keys = EncryptedChatKeyStore(InstrumentationRegistry.getInstrumentation().targetContext)
+                assertTrue(keys.writeChatKey(address.copy(keyUuid = nextKey), group, forSending = false))
+                val changed = "Макет после смены ключа."
+                val wire = crypto.encryptMessage(group, changed.toByteArray(), ChatMessageContext(STREAM, nextKey))
+                chat.repo.messageDao.upsert(head.copy(updatedAt = "2026-10-17T10:00:00Z",
+                    payload = head.payload.copy(content = WorkspaceChatCrypto.toBase64(wire), keyUuid = nextKey)))
+                withTimeout(5_000) { list.encryptedPreviews.first { it["$STREAM.$TOPIC"]?.keyUuid == nextKey } }
+                waitForText(changed)
+                onView(withText("Исправленный макет готов.")).check(doesNotExist())
+                assertEquals(head.payload, chat.repo.lastMessageDao.loadByIds(listOf(head.uuid)).single().payload)
+            } finally {
+                group.fill(0)
+            }
         } finally {
             list.viewModelScope.cancel()
         }

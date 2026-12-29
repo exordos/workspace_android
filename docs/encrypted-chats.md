@@ -97,6 +97,7 @@ An edit invalidates the previous text even when the message ID and key stay the 
 Visible stream and topic previews read only existing local keys for the exact message generation.
 Each topic checks its own stream, topic and head IDs. If history contains a newer edit
 of that message, its updated body takes precedence over the catalog version.
+The preview uses the key of that newer body even if the catalog still references the previous key.
 Missing keys, unconfirmed membership or a changed credential snapshot keep an opaque placeholder. A successful
 existing `/me` load supplies the in-memory owner proof; no preview-specific network request is made.
 The projection clears on its own account/configuration or visible local-key changes and never

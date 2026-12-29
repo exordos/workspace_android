@@ -155,8 +155,9 @@ fun ChatTopic(
                         val preview = if (encryptedHead) {
                             val previews by viewModel.encryptedPreviews.collectAsStateWithLifecycle()
                             val id = encryptedPreviewId(stream.uuid, item.uuid)
+                            // The projector checks the selected wire body and key. A newer edit may have rotated keys.
                             if (id in previews) viewModel.encryptedPreview(stream.uuid, item.uuid)
-                                ?.takeIf { it.messageUuid == lastMessage.uuid && it.keyUuid == lastMessage.payload.keyUuid }
+                                ?.takeIf { it.messageUuid == lastMessage.uuid && it.catalogMessageUuid == item.lastMessageUuid }
                             else null
                         } else null
                         val display = if (preview == null) lastMessage else
