@@ -114,7 +114,7 @@ internal fun MessageSelectionBar(
             )
             SelectionActionsLayout(
                 deleteButton = {
-                    SelectionActionButton(
+                    ChatActionButton(
                         label = stringResource(if (isDeleting) R.string.message_deleting else R.string.message_delete),
                         enabled = canDelete && !busy,
                         tag = "delete-selected-messages",
@@ -124,7 +124,7 @@ internal fun MessageSelectionBar(
                     )
                 },
                 cancelButton = {
-                    SelectionActionButton(
+                    ChatActionButton(
                         label = stringResource(R.string.message_delete_cancel),
                         enabled = !busy,
                         tag = "cancel-message-selection",
@@ -132,7 +132,7 @@ internal fun MessageSelectionBar(
                     )
                 },
                 forwardButton = {
-                    SelectionActionButton(
+                    ChatActionButton(
                         label = stringResource(R.string.messages_forward),
                         enabled = canForward && selectedMessageUuids.isNotEmpty() && !busy,
                         tag = "forward-selected-messages",
@@ -182,7 +182,7 @@ internal fun MessageSelectionBar(
 }
 
 @Composable
-private fun SelectionActionButton(
+internal fun ChatActionButton(
     label: String,
     enabled: Boolean,
     tag: String,

@@ -9,6 +9,9 @@
     <string name="encrypted_chat_rotate_title">Перевыпустить ключ шифрования?</string>
     <string name="encrypted_chat_rotate_description">Новые сообщения будут зашифрованы новым ключом. Другим устройствам потребуется снова запросить доступ. Сохранённые ключи продолжат открывать старые сообщения.</string>
     <string name="encrypted_chat_request">Запросить ключ</string>
+    <string name="encrypted_chat_request_historical">Запросить старый ключ</string>
+    <string name="encrypted_chat_request_sent">Запрос отправлен</string>
+    <string name="encrypted_chat_device_key_missing">На этом устройстве нет ключа</string>
     <string name="encrypted_chat_requested">Вы запросили новый ключ, дождитесь пока владелец выдаст ключ</string>
     <string name="encrypted_chat_rejected">Запрос доступа отклонён</string>
     <string name="encrypted_chat_locked">Зашифрованное сообщение</string>

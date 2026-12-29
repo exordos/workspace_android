@@ -3,7 +3,9 @@ package com.exordos.workspace.modules.chatdialog
 import com.exordos.workspace.data.WorkspaceDateTime
 import com.exordos.workspace.data.orderedHistory
 import com.exordos.workspace.data.remote.dto.parseCanonicalUuid
+import com.exordos.workspace.data.uio.MessagePayloadUIO
 import com.exordos.workspace.data.uio.MessageUIO
+import com.exordos.workspace.modules.encryptedchat.EncryptedChatPresentation
 import com.exordos.workspace.modules.encryptedchat.EncryptedChatSessionState
 import java.time.Instant
 
@@ -24,6 +26,7 @@ internal data class ChatHistoryPresentation(
     val viewerUuid: String?,
     val deviceId: String?,
     val keyRequestsByUuid: Map<String, MessageUIO>,
+    val lastLockedByKey: Map<String, String>,
 ) {
     fun requestKey(streamUuid: String, generationUuid: String?): OwnGenerationRequestKey? =
         if (generationUuid.isNullOrBlank() || viewerUuid.isNullOrBlank() || deviceId.isNullOrBlank()) null
@@ -39,12 +42,24 @@ internal fun deriveChatHistoryPresentation(
     viewerUuid: String?,
     encryption: EncryptedChatSessionState,
     alreadyOrdered: Boolean = false,
+    presentations: Map<String, EncryptedChatPresentation> = emptyMap(),
 ): ChatHistoryPresentation {
     val ordered = if (alreadyOrdered) visibleMessages else visibleMessages?.let { orderedHistory(it) }
     val latest = mutableMapOf<OwnGenerationRequestKey, Pair<Instant, String>>()
     val ownRequests = mutableSetOf<OwnGenerationRequestKey>()
     val keyRequestsByUuid = mutableMapOf<String, MessageUIO>()
     val deviceId = encryption.deviceId
+    // Only confirmed, missing keys get an inline action. The loaded topic is
+    // ordered oldest first, so later messages replace earlier anchors.
+    val lastLocked = mutableMapOf<String, String>()
+    if (encrypted && !encryption.fragmentsOnly) {
+        for (row in ordered.orEmpty()) {
+            if (row.streamUuid != streamUuid || row.payload.kind != "e2ee") continue
+            val locked = presentations[row.uuid] as? EncryptedChatPresentation.Locked ?: continue
+            if (locked.invalidCiphertext || locked.keyUuid.isBlank() || locked.keyUuid != row.payload.keyUuid) continue
+            lastLocked[locked.keyUuid] = row.uuid
+        }
+    }
     if (encrypted || encryption.fragmentsOnly) {
         (messagePool.asSequence() + topicHistories.values.asSequence().flatten() + visibleMessages.orEmpty().asSequence())
             .filter { it.payload.kind == "key_request" && (encrypted || it.streamUuid == streamUuid) }
@@ -84,12 +99,14 @@ internal fun deriveChatHistoryPresentation(
         firstMessageUuid = ordered?.firstOrNull()?.uuid,
         // A request in another topic cannot provide an action/status row in this conversation.
         showInitialKeyRequest = encrypted && currentRequest != null && !visibleCurrentRequest &&
+            currentRequest.generationUuid !in lastLocked &&
             (!visibleCurrentAnnouncement || currentRequest in ownRequests),
         latestOwnRequestUuids = latest.mapValues { it.value.second },
         ownGenerationRequests = ownRequests,
         viewerUuid = viewerUuid,
         deviceId = deviceId,
         keyRequestsByUuid = keyRequestsByUuid,
+        lastLockedByKey = lastLocked,
     )
 }
 
@@ -114,4 +131,22 @@ internal fun initialChatMessageIndex(
     }
     return messages.indexOfFirst { !it.isOwn && !it.read && isEligibleUnread(it) }
         .takeIf { it >= 0 } ?: messages.lastIndex
+}
+
+// An absent projection means "still decrypting", not "missing key". An edit
+// can reach Room before its matching projection, even for the same key.
+internal fun presentHistoryMessage(
+    message: MessageUIO,
+    presentation: EncryptedChatPresentation?,
+    projectionFailed: Boolean,
+): MessageUIO? {
+    if (message.payload.kind != "e2ee") return message
+    if (presentation is EncryptedChatPresentation.Text && presentation.keyUuid == message.payload.keyUuid &&
+        presentation.sourceContent == message.payload.content) {
+        return message.copy(payload = MessagePayloadUIO("markdown", presentation.text),
+            originalEncryptedPayload = message.payload.copy())
+    }
+    if (presentation is EncryptedChatPresentation.Locked && presentation.keyUuid == message.payload.keyUuid)
+        return message
+    return message.takeIf { projectionFailed }
 }

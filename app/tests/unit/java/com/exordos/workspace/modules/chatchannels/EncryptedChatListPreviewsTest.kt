@@ -11,6 +11,8 @@ import com.exordos.workspace.data.crypto.*
 import com.exordos.workspace.data.remote.ProtectedRequestAuthentication
 import com.exordos.workspace.data.remote.dto.*
 import com.exordos.workspace.data.uio.StreamUIO
+import com.exordos.workspace.data.uio.StreamBindingUIO
+import com.exordos.workspace.data.uio.TopicUIO
 import com.exordos.workspace.data.uio.MessageUIO
 import com.exordos.workspace.data.uio.MessagePayloadUIO
 import java.util.concurrent.CountDownLatch
@@ -19,6 +21,35 @@ import java.util.concurrent.atomic.AtomicReference
 
 class EncryptedChatListPreviewsTest {
     private val crypto = WorkspaceChatCrypto()
+
+    @Test fun `visible topics in one stream retain independent heads and cannot borrow a sibling preview`() = runBlocking {
+        val f = Fixture()
+        val topic = TopicUIO("topic", "One", 0, "stream", f.message.updatedAt, 0, 0, false, false, "message", "all")
+        val other = topic.copy(uuid = "other", lastMessageUuid = "next")
+        val encrypted = crypto.encryptMessage(f.key, "second".toByteArray(), ChatMessageContext("stream", "historical"))
+        val next = f.message.copy(uuid = "next", topicUuid = "other",
+            payload = f.message.payload.copy(content = WorkspaceChatCrypto.toBase64(encrypted)))
+        val bindings = listOf(StreamBindingUIO("binding", "member", "stream", "owner"))
+        fun source(row: TopicUIO, message: MessageUIO) =
+            encryptedPreviewSource(f.stream, message, "owner", "project", bindings, topic = row)
+        assertNull(source(topic, next))
+        assertNull(source(topic.copy(streamUuid = "other"), f.message))
+        assertNull(source(topic.copy(lastMessageUuid = "missing"), f.message))
+        assertNull(source(topic.copy(lastMessageUuid = null), f.message))
+        assertNull(source(topic, f.message.copy(topicUuid = "other")))
+        val first = requireNotNull(source(topic, f.message))
+        val second = requireNotNull(source(other, next))
+        val projector = f.projector()
+        f.snapshot = f.snapshot?.copy(rows = listOf(first, second, f.source))
+        projector.refresh()
+        assertEquals("private **preview**", projector.preview("stream.topic")?.text)
+        assertEquals("second", projector.preview("stream.other")?.text)
+        assertEquals("message", projector.preview("stream")?.messageUuid)
+        f.snapshot = f.snapshot?.copy(rows = listOf(first))
+        assertNull(projector.preview("stream.other"))
+        projector.refresh()
+        assertEquals(setOf("stream.topic"), projector.previews.value.keys)
+    }
 
     @Test fun `exact historical generation decrypts locally without changing wire or writing storage`() = runBlocking {
         val f = Fixture()

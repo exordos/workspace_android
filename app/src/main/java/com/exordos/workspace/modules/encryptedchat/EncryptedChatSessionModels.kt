@@ -100,7 +100,7 @@ class EncryptedChatException(val failure: EncryptedChatFailure) : Exception(fail
 
 sealed interface EncryptedChatPresentation {
     /** Plaintext belongs only to the mounted presentation and must never replace a repository DTO. */
-    data class Text(val text: String, val keyUuid: String) : EncryptedChatPresentation
+    data class Text(val text: String, val keyUuid: String, val sourceContent: String? = null) : EncryptedChatPresentation
     data class Locked(val keyUuid: String, val invalidCiphertext: Boolean = false) : EncryptedChatPresentation
     data class Service(val payload: EncryptedChatPayload) : EncryptedChatPresentation
 }

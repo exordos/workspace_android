@@ -11,6 +11,7 @@ import com.exordos.workspace.data.uio.MessageDao
 import com.exordos.workspace.data.uio.MessageUIO
 import com.exordos.workspace.data.uio.StreamBindingUIO
 import com.exordos.workspace.data.uio.StreamUIO
+import com.exordos.workspace.data.uio.TopicUIO
 import com.exordos.workspace.modules.encryptedchat.EncryptedChatScope
 import com.exordos.workspace.modules.encryptedchat.encryptedChatStorageScopeMatches
 import com.exordos.workspace.modules.encryptedchat.latestEncryptedChatWireMessages
@@ -29,7 +30,11 @@ import kotlinx.coroutines.withContext
 internal data class EncryptedPreviewSource(
     val streamUuid: String, val messageUuid: String, val keyUuid: String, val ciphertext: String,
     val authorized: Boolean, val catalogMessageUuid: String?, val authorName: String?, val createdAt: String,
+    val rowId: String = streamUuid,
 )
+
+internal fun encryptedPreviewId(streamUuid: String, topicUuid: String?) =
+    if (topicUuid == null) streamUuid else "$streamUuid.$topicUuid"
 
 private val encryptedServiceKinds = setOf("key_request", "key_grant", "key_reject", "key_announced")
 
@@ -68,17 +73,21 @@ internal fun latestLoadedEncryptedPreviewMessage(
 /** Captures only public wire fields; repository objects and ciphertext are never replaced with plaintext. */
 internal fun encryptedPreviewSource(stream: StreamUIO, message: MessageUIO?, ownUserUuid: String,
                                     projectUuid: String, bindings: List<StreamBindingUIO>?, catalogLast: MessageUIO? = null,
-                                    authorName: String? = null): EncryptedPreviewSource? {
+                                    authorName: String? = null, topic: TopicUIO? = null): EncryptedPreviewSource? {
     if (message == null || !stream.encryption || message.payload.kind != "e2ee" || message.payload.keyUuid.isNullOrBlank()) return null
+    // Topic pointers can differ from the stream head. Never borrow a sibling's message.
+    if (topic != null && (topic.streamUuid != stream.uuid || message.topicUuid != topic.uuid ||
+            message.uuid != topic.lastMessageUuid)) return null
+    val head = topic?.lastMessageUuid ?: stream.lastMessageUuid
     val memberRoles = setOf("owner", "administrator", "moderator", "member")
     val authorized = stream.userUuid == ownUserUuid && (stream.projectId == null || stream.projectId == projectUuid) &&
         stream.role in memberRoles && (bindings == null || bindings.any {
             it.streamUuid == stream.uuid && it.userUuid == ownUserUuid && it.role in memberRoles
-        }) && (message.uuid == stream.lastMessageUuid || (catalogLast != null && catalogLast.uuid == stream.lastMessageUuid && catalogLast.payload.kind in encryptedServiceKinds &&
+        }) && (message.uuid == head || (catalogLast != null && catalogLast.uuid == head && catalogLast.payload.kind in encryptedServiceKinds &&
             runCatching { WorkspaceDateTime.parse(message.createdAt) <= WorkspaceDateTime.parse(catalogLast.createdAt) }.getOrDefault(false))) && message.streamUuid == stream.uuid &&
         message.userUuid == ownUserUuid && (message.projectId == null || message.projectId == projectUuid)
     return EncryptedPreviewSource(stream.uuid, message.uuid, requireNotNull(message.payload.keyUuid), message.payload.content, authorized,
-        stream.lastMessageUuid, authorName, message.createdAt)
+        head, authorName, message.createdAt, encryptedPreviewId(stream.uuid, topic?.uuid))
 }
 
 internal data class EncryptedPreviewSnapshot(val account: ConfirmedAccountContext, val rows: List<EncryptedPreviewSource>) {
@@ -124,8 +133,8 @@ internal class EncryptedChatListPreviewProjector(
         mutablePreviews.value = emptyMap()
     }
 
-    fun preview(streamUuid: String): EncryptedChatListPreview? = synchronized(lock) {
-        if (published?.matches(currentSnapshot()) != true) null else mutablePreviews.value[streamUuid]
+    fun preview(rowId: String): EncryptedChatListPreview? = synchronized(lock) {
+        if (published?.matches(currentSnapshot()) != true) null else mutablePreviews.value[rowId]
     }
 
     suspend fun refresh() = withContext(dispatcher) {
@@ -158,7 +167,7 @@ internal class EncryptedChatListPreviewProjector(
                     catch (_: Exception) { continue }
                     try {
                         if (deletion == keys.readChatKeyDeletionRevision(address)) {
-                            projected[row.streamUuid] = EncryptedChatListPreview(row.messageUuid, row.keyUuid, plaintext.toString(Charsets.UTF_8),
+                            projected[row.rowId] = EncryptedChatListPreview(row.messageUuid, row.keyUuid, plaintext.toString(Charsets.UTF_8),
                                 row.catalogMessageUuid, row.authorName, row.createdAt)
                             keyRevisions[address] = deletion
                         }

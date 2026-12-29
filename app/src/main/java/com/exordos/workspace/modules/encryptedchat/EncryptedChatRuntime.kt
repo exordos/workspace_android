@@ -70,6 +70,8 @@ class EncryptedChatRuntime internal constructor(
     val state: StateFlow<EncryptedChatSessionState> = mutableState.asStateFlow()
     private val mutablePresentations = MutableStateFlow<Map<String, EncryptedChatPresentation>>(emptyMap())
     val presentations: StateFlow<Map<String, EncryptedChatPresentation>> = mutablePresentations.asStateFlow()
+    private val mutableProjectionFailed = MutableStateFlow(false)
+    internal val projectionFailed = mutableProjectionFailed.asStateFlow()
     @Volatile private var closed = false
     @Volatile private var account: ConfirmedAccountContext? = null
     private var mountedAccount: ConfirmedAccountContext? = null
@@ -209,7 +211,9 @@ class EncryptedChatRuntime internal constructor(
             isMember = owner == scope.userId || !rolesLoaded || bindings.any { it.userUuid == scope.userId })
     }
 
-    suspend fun readySession(): EncryptedChatSession = initMutex.withLock {
+    suspend fun readySession(): EncryptedChatSession = readySession(projectCache = false)
+
+    private suspend fun readySession(projectCache: Boolean): EncryptedChatSession = initMutex.withLock {
         session?.let { requireBound(); return@withLock it }
         if (closed) throw EncryptedChatException(EncryptedChatFailure.STALE)
         val target = stream.value ?: repo.streams.first().firstOrNull { it.uuid == streamId }
@@ -313,6 +317,9 @@ class EncryptedChatRuntime internal constructor(
             }.also { sessionStateJob = it }
         }
         stateJob.start()
+        // The observer holds refreshMutex. Once access is verified, local history
+        // and keys are sufficient for the first frame, even on a slow connection.
+        if (projectCache && target.encryption) projectMessages(created, force = false)
         // Service messages can live in the default topic while the user is viewing another topic.
         when (val history = client.performRequest(confirmed.pin(MessagesRequest(streamId, null,  100, null)), serverId, captured)) {
             is ApiResult.Success -> {
@@ -328,7 +335,20 @@ class EncryptedChatRuntime internal constructor(
         repo.messageDao.observeEncryptedMessages(streamId).first(), emptyList(), streamId)
 
     internal suspend fun refresh(force: Boolean = false) = refreshMutex.withLock {
-        val active = readySession()
+        try {
+            val active = readySession(projectCache = true)
+            projectMessages(active, force)
+            mutableProjectionFailed.value = false
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            // A failed refresh must not leave the timeline waiting indefinitely.
+            mutableProjectionFailed.value = true
+            throw error
+        }
+    }
+
+    private suspend fun projectMessages(active: EncryptedChatSession, force: Boolean) {
         requireBound()
         val messages = wireMessages().filter { stream.value?.encryption == true ||
             it.payload.kind in setOf("key_request", "key_grant", "key_reject") }
@@ -336,20 +356,24 @@ class EncryptedChatRuntime internal constructor(
         val revision = active.state.value.keyRevision
         if (!force && rawSignature == signature && presentationRevision == revision) {
             active.load() // Role changes can make previously deferred grants verifiable.
-            return@withLock
+            return
         }
         active.ingest(messages.map { it.asEncryptedChatWire(active.scope.projectId) })
+        val projectedRevision = active.state.value.keyRevision
         val projected = linkedMapOf<String, EncryptedChatPresentation>()
         for (message in messages) {
             requireBound()
-            projected[message.uuid] = active.decrypt(message.asEncryptedChatWire(active.scope.projectId))
+            val presentation = active.decrypt(message.asEncryptedChatWire(active.scope.projectId))
+            projected[message.uuid] = if (presentation is EncryptedChatPresentation.Text)
+                presentation.copy(sourceContent = message.payload.content) else presentation
         }
         beforePlaintextPublication()
         withCurrentStream {
-            if (active === session) {
+            if (active === session && active.isCurrent() && active.state.value.keyRevision == projectedRevision) {
                 mutablePresentations.value = projected
+                mutableProjectionFailed.value = false
                 rawSignature = signature
-                presentationRevision = active.state.value.keyRevision
+                presentationRevision = projectedRevision
                 mutableState.value = active.state.value
             }
         }

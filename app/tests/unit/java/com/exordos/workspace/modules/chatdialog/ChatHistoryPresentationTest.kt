@@ -6,12 +6,55 @@ import com.exordos.workspace.data.uio.MessageUIO
 import com.exordos.workspace.data.uio.MessagePayloadUIO
 import com.exordos.workspace.modules.encryptedchat.EncryptedChatKeyRequest
 import com.exordos.workspace.modules.encryptedchat.EncryptedChatPayload
+import com.exordos.workspace.modules.encryptedchat.EncryptedChatPresentation
 import com.exordos.workspace.modules.encryptedchat.EncryptedChatRequestOutcome
 import com.exordos.workspace.modules.encryptedchat.EncryptedChatSessionState
 import com.exordos.workspace.modules.encryptedchat.EncryptedChatWireMessage
 
 class ChatHistoryPresentationTest {
     private val state = EncryptedChatSessionState(currentKeyUuid = "generation", deviceId = "device")
+
+    @Test fun `one action follows the last locked message for each key in this conversation`() {
+        val first = message("a", kind = "e2ee")
+        val second = message("b", kind = "e2ee")
+        val older = message("c", kind = "e2ee", generation = "older")
+        val invalid = message("d", kind = "e2ee")
+        val pending = message("e", kind = "e2ee")
+        val rows = listOf(first, second, older, invalid, pending, message("f"))
+        val locked = EncryptedChatPresentation.Locked("generation")
+        val projections = mapOf("a" to locked, "b" to locked, "c" to locked.copy(keyUuid = "older"),
+            "d" to locked.copy(invalidCiphertext = true))
+        fun history(visible: List<MessageUIO>, encrypted: Boolean = true) =
+            deriveChatHistoryPresentation(visible, listOf(pending), emptyMap(), "stream", encrypted,
+                "viewer", state, presentations = projections)
+        assertEquals(mapOf("generation" to "b", "older" to "c"), history(rows).lastLockedByKey)
+        assertFalse(history(rows).showInitialKeyRequest)
+        assertTrue(history(rows, encrypted = false).lastLockedByKey.isEmpty())
+        assertTrue(history(listOf(invalid, pending)).showInitialKeyRequest)
+        assertTrue(history(listOf(first.copy(streamUuid = "another"))).lastLockedByKey.isEmpty())
+        assertTrue(history(listOf(message("a"))).lastLockedByKey.isEmpty())
+    }
+
+    @Test fun `pending history never masquerades as locked and edits wait for matching plaintext`() {
+        val row = message("a", kind = "e2ee").copy(payload = MessagePayloadUIO("e2ee", "wire", "generation"))
+        val ready = EncryptedChatPresentation.Text("readable", "generation", "wire")
+        assertNull(presentHistoryMessage(row, null, false))
+        assertNull(presentHistoryMessage(row, ready.copy(keyUuid = "previous"), false))
+        assertNull(presentHistoryMessage(row, ready.copy(sourceContent = "previous"), false))
+        val display = requireNotNull(presentHistoryMessage(row, ready, false))
+        assertEquals("readable", display.payload.content)
+        assertEquals(row.payload, display.originalEncryptedPayload)
+        assertEquals("wire", row.payload.content)
+    }
+
+    @Test fun `unavailable keys and projection errors retain opaque rows while ordinary messages pass through`() {
+        val row = message("b", kind = "e2ee")
+        val plain = message("c")
+        assertSame(plain, presentHistoryMessage(plain, null, false))
+        assertSame(row, presentHistoryMessage(row, null, true))
+        assertSame(row, presentHistoryMessage(row, EncryptedChatPresentation.Locked("generation"), false))
+        assertNull(presentHistoryMessage(row, EncryptedChatPresentation.Locked("other"), false))
+    }
 
     @Test fun `visible history uses Instant order and a stable UUID tie break once`() {
         val late = message("c", "2026-10-15T11:00:00+01:00")

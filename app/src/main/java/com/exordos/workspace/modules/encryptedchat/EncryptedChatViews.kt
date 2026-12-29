@@ -240,6 +240,7 @@ internal fun EncryptedChatServiceMessage(payload: EncryptedChatPayload, authorNa
     isLatestOwnGenerationRequest: Boolean = true,
     isOwnAuthor: Boolean = false,
     recipient: EncryptedKeyResponseRecipient? = null,
+    showRequestAccess: Boolean = true,
 ) {
     when (payload.kind) {
         "key_request" -> Column(
@@ -276,7 +277,7 @@ internal fun EncryptedChatServiceMessage(payload: EncryptedChatPayload, authorNa
                     EncryptedChatRequestOutcome.REJECTED -> EncryptedChatRequestStatus.REJECTED
                     else -> EncryptedChatRequestStatus.REQUESTED
                 }
-                EncryptedChatRequestAccess(payload.keyUuid, status, pending, onRequestKey)
+                if (showRequestAccess) EncryptedChatRequestAccess(payload.keyUuid, status, pending, onRequestKey)
             } else {
                 val outcome = when (requestOutcome) {
                     EncryptedChatRequestOutcome.GRANTED -> R.string.encrypted_chat_key_sent
@@ -330,7 +331,7 @@ internal fun EncryptedChatServiceMessage(payload: EncryptedChatPayload, authorNa
             }
 
             // A correlated request row already presents the recipient status.
-            if (isRecipientDevice && !hasOwnGenerationRequest) {
+            if (showRequestAccess && isRecipientDevice && !hasOwnGenerationRequest) {
                 val verifiedStatus = when {
                     payload.kind == "key_grant" && hasGenerationKey &&
                         requestStatus == EncryptedChatRequestStatus.RECEIVED -> EncryptedChatRequestStatus.RECEIVED
@@ -347,7 +348,7 @@ internal fun EncryptedChatServiceMessage(payload: EncryptedChatPayload, authorNa
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             EncryptedServiceText(AnnotatedString(stringResource(if (isOwnerAnnouncement && hasGenerationKey)
                 R.string.encrypted_chat_new_owner_key else R.string.encrypted_chat_security_key_changed)))
-            if (!hasGenerationKey && !hasOwnGenerationRequest) {
+            if (showRequestAccess && !hasGenerationKey && !hasOwnGenerationRequest) {
                 EncryptedChatRequestAccess(payload.keyUuid, requestStatus ?: EncryptedChatRequestStatus.IDLE, pending, onRequestKey)
             }
         }
