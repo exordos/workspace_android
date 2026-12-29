@@ -40,6 +40,7 @@ import com.exordos.workspace.data.remote.WorkspaceAPIClient
 import com.exordos.workspace.data.crypto.ChatKeyStorage
 import com.exordos.workspace.data.crypto.EncryptedChatKeyStore
 import com.exordos.workspace.modules.encryptedchat.EncryptedChatRuntime
+import com.exordos.workspace.modules.encryptedchat.latestEncryptedChatWireMessages
 import com.exordos.workspace.data.remote.dto.AddChatToFolderRequest
 import com.exordos.workspace.data.remote.dto.AddFolderRequest
 import com.exordos.workspace.data.remote.dto.AddStreamRequest
@@ -123,8 +124,12 @@ class ChatViewModel(
         if (repo == null) return@flatMapLatest flowOf(null)
         val data: Flow<ChatListData?> = combine(
             repo.users, repo.sidebarCatalog,
-            previewRows.map { rows -> rows.filter { it.topic == null }.map { it.stream }.toSet() }
-                .distinctUntilChanged().flatMapLatest { visible -> repo.messageDao.previewMessages(visible) },
+            previewRows.flatMapLatest { rows ->
+                repo.messageDao.previewMessages(
+                    rows.filter { it.topic == null }.map { it.stream }.toSet(),
+                    rows.mapNotNull { it.topic }.toSet(),
+                )
+            },
         ) { users, catalog, messages ->
             ChatListData(repo, users.associateBy(UserUIO::uuid), catalog,
                 catalog.previews.associateBy(LastMessageUIO::uuid), messages)
@@ -185,9 +190,13 @@ class ChatViewModel(
                 val topic = row.topic?.let { topicsById[it] ?: return@mapNotNull null }
                 val head = if (topic == null) stream.lastMessageUuid else topic.lastMessageUuid
                 val lastMessage = catalog.lastMessages[head]?.toMessageUIO()
-                val message = if (topic == null)
+                val message = if (topic == null) {
                     latestLoadedEncryptedPreviewMessage(stream, catalog.messages, emptyList(), lastMessage)
-                else lastMessage
+                } else {
+                    // History can update a body before the catalog carries the edit.
+                    val loaded = catalog.messages.filter { it.uuid == head && it.topicUuid == topic.uuid }
+                    latestEncryptedChatWireMessages(listOfNotNull(lastMessage), loaded, stream.uuid).singleOrNull()
+                }
                 encryptedPreviewSource(
                     stream, message, own.uuid, requireNotNull(selected.projectUuid),
                     bindings[stream.uuid].orEmpty(), lastMessage, catalog.users[message?.authorUuid]?.displayableName(), topic,

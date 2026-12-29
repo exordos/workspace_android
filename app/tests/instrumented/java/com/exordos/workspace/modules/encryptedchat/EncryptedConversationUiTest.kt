@@ -597,8 +597,33 @@ class EncryptedConversationUiTest {
         }
     }
 
+    @Test fun cacheProjectionFailureDoesNotSkipServiceHistory() = runBlocking<Unit> {
+        chat.encryptionRuntime.readySession()
+        chat.encryptionRuntime.close()
+        val observers = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val attempted = CountDownLatch(1)
+        fixture.historyGate = CountDownLatch(0)
+        val runtime = EncryptedChatRuntime(InstrumentationRegistry.getInstrumentation().targetContext,
+            chat.client, chat.repo, observers, STREAM, TOPIC, beforePlaintextPublication = {
+                attempted.countDown()
+                throw EncryptedChatException(EncryptedChatFailure.STORAGE_FAILED)
+            })
+        try {
+            assertTrue("Cached projection should run", attempted.await(5, TimeUnit.SECONDS))
+            assertTrue("Fetch service history despite a cache failure", fixture.historyRequested.await(5, TimeUnit.SECONDS))
+            withTimeout(5_000) { runtime.projectionFailed.first { it } }
+            assertTrue(runtime.presentations.value.isEmpty())
+        } finally {
+            runtime.close()
+            observers.cancel()
+        }
+    }
+
     @Test fun topicShowsItsOwnEncryptedPreviewWhenStreamHeadIsDifferent() = runBlocking {
+        chat.encryptionRuntime.readySession()
         val head = fixture.messages[2].toUio().copy(userUuid = OWNER)
+        // Both stores belong to the same viewer, distinct from the participant who authored the message.
+        chat.repo.messageDao.upsert(head)
         val stream = fixture.stream.copy(userUuid = OWNER, role = "owner",
             lastMessageUuid = fixture.messages.last().uuid).toUio()
         val topic = TopicUIO(TOPIC, "Общий чат", 0, STREAM, head.updatedAt, 0, 0, false, true, head.uuid, "all")
@@ -612,6 +637,12 @@ class EncryptedConversationUiTest {
             }
             waitForText("Макеты готовы, можно обсуждать.")
             assertEquals("e2ee", chat.repo.lastMessageDao.loadByIds(listOf(head.uuid)).single().payload.kind)
+            // A history refresh writes MessageUIO only. The catalog still holds the old body.
+            val edited = fixture.incomingEncryptedMessage("Исправленный макет готов.").toUio()
+            chat.repo.messageDao.upsert(head.copy(updatedAt = "2026-10-16T10:00:00Z", payload = edited.payload))
+            waitForText("Исправленный макет готов.")
+            onView(withText("Макеты готовы, можно обсуждать.")).check(doesNotExist())
+            assertEquals(head.payload, chat.repo.lastMessageDao.loadByIds(listOf(head.uuid)).single().payload)
         } finally {
             list.viewModelScope.cancel()
         }

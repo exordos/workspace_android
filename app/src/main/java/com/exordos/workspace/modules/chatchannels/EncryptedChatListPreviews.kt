@@ -40,9 +40,11 @@ private val encryptedServiceKinds = setOf("key_request", "key_grant", "key_rejec
 
 // A service event can point past the most recent encrypted message. Compare instants
 // before fetching bodies so a long conversation never becomes a list of ciphertexts.
-internal fun MessageDao.previewMessages(visible: Set<String>): Flow<List<MessageUIO>> {
-    if (visible.isEmpty()) return flowOf(emptyList())
-    return observePreviewCandidates(visible.toList(), encryptedServiceKinds.toList()).map { rows ->
+internal fun MessageDao.previewMessages(
+    visible: Set<String>, visibleTopics: Set<String> = emptySet(),
+): Flow<List<MessageUIO>> {
+    if (visible.isEmpty() && visibleTopics.isEmpty()) return flowOf(emptyList())
+    return observePreviewCandidates(visible.toList(), encryptedServiceKinds.toList(), visibleTopics.toList()).map { rows ->
         val ids = rows.groupBy { it.lastMessageUuid }.flatMap { (head, candidates) ->
             val limit = runCatching { WorkspaceDateTime.parse(candidates.first().headAt) }.getOrNull()
             val previous = candidates.asSequence().filter { it.uuid != head }.mapNotNull { row ->

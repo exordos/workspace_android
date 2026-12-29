@@ -319,7 +319,19 @@ class EncryptedChatRuntime internal constructor(
         stateJob.start()
         // The observer holds refreshMutex. Once access is verified, local history
         // and keys are sufficient for the first frame, even on a slow connection.
-        if (projectCache && target.encryption) projectMessages(created, force = false)
+        if (projectCache && target.encryption) {
+            try {
+                projectMessages(created, force = false)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                // A failed local read must not skip the only stream-wide history
+                // request. It can supply a missing grant. Refresh retries afterwards.
+                requireBound(confirmed)
+                if (!created.isCurrent()) throw error
+                mutableProjectionFailed.value = true
+            }
+        }
         // Service messages can live in the default topic while the user is viewing another topic.
         when (val history = client.performRequest(confirmed.pin(MessagesRequest(streamId, null,  100, null)), serverId, captured)) {
             is ApiResult.Success -> {

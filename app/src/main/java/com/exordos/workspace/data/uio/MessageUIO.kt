@@ -306,8 +306,15 @@ interface MessageDao {
         JOIN MessageUIO m ON m.streamUuid = s.uuid
         WHERE s.uuid IN (:visible) AND s.encryption = 1 AND h.payload_kind IN (:serviceKinds)
           AND m.payload_kind = 'e2ee' AND m.uuid <> h.uuid
+        UNION ALL
+        SELECT m.uuid, m.createdAt, m.uuid AS lastMessageUuid, m.createdAt AS headAt
+        FROM TopicUIO t
+        JOIN MessageUIO m ON m.uuid = t.lastMessageUuid AND m.topicUuid = t.uuid AND m.streamUuid = t.streamUuid
+        WHERE t.uuid IN (:visibleTopics) AND m.payload_kind = 'e2ee'
     """)
-    fun observePreviewCandidates(visible: List<String>, serviceKinds: List<String>): Flow<List<PreviewCandidate>>
+    fun observePreviewCandidates(
+        visible: List<String>, serviceKinds: List<String>, visibleTopics: List<String>,
+    ): Flow<List<PreviewCandidate>>
 
     @Query("SELECT * FROM MessageUIO WHERE uuid IN (:ids)")
     suspend fun loadPreviews(ids: List<String>): List<MessageUIO>
