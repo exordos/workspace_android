@@ -2,7 +2,11 @@ package com.exordos.workspace.modules.encryptedchat
 
 import com.exordos.workspace.data.SecretFragments
 import com.exordos.workspace.data.uio.MessageElement
+import com.exordos.workspace.data.uio.TopicUIO
+import com.exordos.workspace.data.uio.toLastMessageUIO
 import com.exordos.workspace.data.uio.toUio
+import com.exordos.workspace.modules.chatchannels.ChatTopic
+import com.exordos.workspace.modules.chatchannels.ChatViewModel
 import android.graphics.Bitmap
 import android.widget.TextView
 import android.graphics.Canvas
@@ -559,6 +563,173 @@ class EncryptedConversationUiTest {
         assertTrue("The rendered protected marker needs >= 3:1 contrast (actual=$markerContrast)", markerContrast >= 3.0)
     }
 
+    @Test fun cachedMessageFirstFrameDoesNotWaitForRemoteHistory() = runBlocking {
+        val previous = chat
+        previous.encryptionRuntime.readySession()
+        withContext(Dispatchers.Main) {
+            previous.onChatClosed()
+            previous.encryptionRuntime.close()
+            previous.viewModelScope.cancel()
+        }
+        val gate = CountDownLatch(1)
+        fixture.historyGate = gate
+        try {
+            chat = withContext(Dispatchers.Main) {
+                ChatDialogViewModel(previous.client, user, "Команда продукта", STREAM, "Общий чат", TOPIC,
+                    false, events, null, previous.storage)
+            }
+            showConversation()
+            val id = fixture.messages[2].uuid
+            val row = withTimeout(5_000) {
+                chat.streamTopicMessages.first { rows -> rows.values.flatten().any { it.uuid == id } }
+                    .values.flatten().single { it.uuid == id }
+            }
+            assertEquals("markdown", row.payload.kind)
+            assertEquals("Макеты готовы, можно обсуждать.", row.payload.content)
+            assertTrue(fixture.historyRequested.await(3, TimeUnit.SECONDS))
+            waitForText("Макеты готовы, можно обсуждать.")
+            assertFalse(fixture.historyTimedOut.get())
+            compose.onNode(hasTestTag("encrypted-message-placeholder") and
+                hasAnyAncestor(hasTestTag("chat-message-$id")), useUnmergedTree = true).assertDoesNotExist()
+            assertEquals("e2ee", chat.repo.messageDao.findByUuid(id)?.payload?.kind)
+
+            // Room can receive both an edit and a new row from realtime while the
+            // stream-wide history request is still in flight.
+            val edit = fixture.incomingEncryptedMessage("Макеты обновлены.").toUio()
+            val incoming = fixture.incomingEncryptedMessage("Новая версия у меня.").toUio()
+            val original = requireNotNull(chat.repo.messageDao.findByUuid(id))
+            chat.repo.messageDao.upsert(listOf(
+                original.copy(updatedAt = "2026-10-16T10:00:00Z", payload = edit.payload),
+                incoming,
+            ))
+            withTimeout(4_000) {
+                chat.streamTopicMessages.first { snapshot ->
+                    val rows = snapshot.values.flatten()
+                    rows.any { it.uuid == id && it.payload.content == "Макеты обновлены." } &&
+                        rows.any { it.uuid == incoming.uuid && it.payload.content == "Новая версия у меня." }
+                }
+            }
+            waitForText("Макеты обновлены.")
+            waitForText("Новая версия у меня.")
+            onView(withText("Макеты готовы, можно обсуждать.")).check(doesNotExist())
+            assertFalse("History must still be blocked", fixture.historyTimedOut.get())
+        } finally {
+            gate.countDown()
+        }
+    }
+
+    @Test fun cacheProjectionFailureDoesNotSkipServiceHistory() = runBlocking<Unit> {
+        chat.encryptionRuntime.readySession()
+        chat.encryptionRuntime.close()
+        val observers = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val attempted = CountDownLatch(1)
+        fixture.historyGate = CountDownLatch(0)
+        val runtime = EncryptedChatRuntime(InstrumentationRegistry.getInstrumentation().targetContext,
+            chat.client, chat.repo, observers, STREAM, TOPIC, beforePlaintextPublication = {
+                attempted.countDown()
+                throw EncryptedChatException(EncryptedChatFailure.STORAGE_FAILED)
+            })
+        try {
+            assertTrue("Cached projection should run", attempted.await(5, TimeUnit.SECONDS))
+            assertTrue("Fetch service history despite a cache failure", fixture.historyRequested.await(5, TimeUnit.SECONDS))
+            withTimeout(5_000) { runtime.projectionFailed.first { it } }
+            assertTrue(runtime.presentations.value.isEmpty())
+        } finally {
+            runtime.close()
+            observers.cancel()
+        }
+    }
+
+    @Test fun topicShowsItsOwnEncryptedPreviewWhenStreamHeadIsDifferent() = runBlocking {
+        chat.encryptionRuntime.readySession()
+        val head = fixture.messages[2].toUio().copy(userUuid = OWNER)
+        // Both stores belong to the same viewer, distinct from the participant who authored the message.
+        chat.repo.messageDao.upsert(head)
+        val stream = fixture.stream.copy(userUuid = OWNER, role = "owner",
+            lastMessageUuid = fixture.messages.last().uuid).toUio()
+        val topic = TopicUIO(TOPIC, "Общий чат", 0, STREAM, head.updatedAt, 0, 0, false, true, head.uuid, "all")
+        chat.repo.setInitialStreams(listOf(stream))
+        chat.repo.setInitialTopics(listOf(topic))
+        chat.repo.addLastMessage(head.toLastMessageUIO())
+        val list = withContext(Dispatchers.Main) { ChatViewModel(chat.client, user, events, null, {}, chat.repo) }
+        try {
+            compose.setContent {
+                WokspaceTheme(darkTheme = false, dynamicColor = false) { ChatTopic(list, topic, stream, null) }
+            }
+            waitForText("Макеты готовы, можно обсуждать.")
+            assertEquals("e2ee", chat.repo.lastMessageDao.loadByIds(listOf(head.uuid)).single().payload.kind)
+            // A history refresh writes MessageUIO only. The catalog still holds the old body.
+            val edited = fixture.incomingEncryptedMessage("Исправленный макет готов.").toUio()
+            chat.repo.messageDao.upsert(head.copy(updatedAt = "2026-10-16T10:00:00Z", payload = edited.payload))
+            waitForText("Исправленный макет готов.")
+            onView(withText("Макеты готовы, можно обсуждать.")).check(doesNotExist())
+            assertEquals(head.payload, chat.repo.lastMessageDao.loadByIds(listOf(head.uuid)).single().payload)
+
+            // An edit can also use a different key while the catalog still references the first key.
+            val nextKey = UUID.randomUUID().toString()
+            val crypto = WorkspaceChatCrypto()
+            val group = crypto.createGroupKey()
+            try {
+                val keys = EncryptedChatKeyStore(InstrumentationRegistry.getInstrumentation().targetContext)
+                assertTrue(keys.writeChatKey(address.copy(keyUuid = nextKey), group, forSending = false))
+                val changed = "Макет после смены ключа."
+                val wire = crypto.encryptMessage(group, changed.toByteArray(), ChatMessageContext(STREAM, nextKey))
+                chat.repo.messageDao.upsert(head.copy(updatedAt = "2026-10-17T10:00:00Z",
+                    payload = head.payload.copy(content = WorkspaceChatCrypto.toBase64(wire), keyUuid = nextKey)))
+                withTimeout(5_000) { list.encryptedPreviews.first { it["$STREAM.$TOPIC"]?.keyUuid == nextKey } }
+                waitForText(changed)
+                onView(withText("Исправленный макет готов.")).check(doesNotExist())
+                assertEquals(head.payload, chat.repo.lastMessageDao.loadByIds(listOf(head.uuid)).single().payload)
+            } finally {
+                group.fill(0)
+            }
+        } finally {
+            list.viewModelScope.cancel()
+        }
+    }
+
+    @Test fun inlineKeyRequestIsUniqueAndUsesTheLastLockedMessage() = runBlocking {
+        // Only one generation is missing here. The next test covers mixed history.
+        chat.repo.removeMessage(fixture.messages.removeAt(0).uuid)
+        chat.encryptionRuntime.readySession()
+        chat.encryptionRuntime.removeLocalKey(CURRENT)
+        var dark by mutableStateOf(false)
+        showConversation { dark }
+        val button = hasTestTag("inline-key-request-$CURRENT")
+        val lastRow = hasTestTag("chat-message-${fixture.messages.last().uuid}")
+        val current = compose.onNode(button and hasAnyAncestor(lastRow), useUnmergedTree = true)
+        compose.waitUntil(10_000) { current.isDisplayed() }
+        compose.onAllNodes(button, useUnmergedTree = true).assertCountEquals(1)
+        compose.onNodeWithTag("encrypted-request-key-$CURRENT").assertDoesNotExist()
+        current.assertIsEnabled()
+        capture("inline-light")
+        compose.runOnIdle { dark = true }
+        compose.waitForIdle()
+        current.assertIsDisplayed().assertIsEnabled()
+        compose.onAllNodes(button, useUnmergedTree = true).assertCountEquals(1)
+        capture("inline-dark")
+        current.performClick()
+        val sent = compose.onNodeWithTag("inline-key-sent-$CURRENT")
+        compose.waitUntil(10_000) { sent.isDisplayed() }
+        compose.onAllNodes(button, useUnmergedTree = true).assertCountEquals(0)
+        assertEquals(CURRENT, fixture.sentPayloads.single { it.kind == "key_request" }.keyUuid)
+        capture("inline-sent")
+    }
+
+    @Test fun inlineHistoricalRequestKeepsTheCurrentGenerationReadable() = runBlocking {
+        val historical = requireNotNull(fixture.messages.first().payload.keyUuid)
+        showConversation()
+        waitForText("Макеты готовы, можно обсуждать.")
+        val button = compose.onNodeWithTag("inline-key-request-$historical")
+        button.performScrollTo().assertIsEnabled()
+        compose.onNodeWithTag("inline-key-request-$CURRENT").assertDoesNotExist()
+        capture("inline-history")
+        button.performClick()
+        compose.waitUntil(10_000) { chat.encryptedChatState.value.requestStatus[historical] == EncryptedChatRequestStatus.REQUESTED }
+        assertEquals(historical, fixture.sentPayloads.single { it.kind == "key_request" }.keyUuid)
+        assertTrue(chat.encryptedChatState.value.hasCurrentKey)
+    }
+
     @Test fun missingKeyShowsBlurUntilTheRealConversationCanDecryptAgain() = runBlocking {
         val text = "Макеты готовы, можно обсуждать."
         val placeholder = hasTestTag("encrypted-message-placeholder") and
@@ -601,6 +772,7 @@ class EncryptedConversationUiTest {
         chat.encryptionRuntime.refresh(force = true)
         waitForText(text)
         compose.onAllNodes(placeholder, useUnmergedTree = true).assertCountEquals(0)
+        compose.onNodeWithTag("inline-key-request-$CURRENT").assertDoesNotExist()
         capture("revision-unlocked-conversation-bubbles")
     }
 
@@ -1124,7 +1296,7 @@ class EncryptedConversationUiTest {
         compose.onNode(olderRequestRow and hasClickAction(), useUnmergedTree = true).assertDoesNotExist()
     }
 
-    @Test fun rejectedRequestSurvivesReopeningTheConversationAndCanBeRetried() = runBlocking {
+    @Test fun rejectedRequestSurvivesReopeningTheConversationAndCanBeRetried() = runBlocking<Unit> {
         try {
             chat.encryptionRuntime.readySession()
             chat.encryptionRuntime.removeLocalKey(CURRENT)
@@ -1159,33 +1331,36 @@ class EncryptedConversationUiTest {
             }
             assertTrue(chat.encryptedChatState.value.requestStatus[CURRENT] == null)
             val context = InstrumentationRegistry.getInstrumentation().targetContext
-            val rejectedText = context.getString(R.string.encrypted_chat_rejected_prefix)
-            // Target the actual annotated link's accessibility action, not its paragraph.
-            // Coordinate taps can miss while the reopened conversation is still mounting.
-            val retryLink = compose.onNode(
-                hasAnyAncestor(hasTestTag("encrypted-request-key-$CURRENT")) and hasClickAction(),
-                useUnmergedTree = true,
-            )
+            val rejectedText = context.getString(R.string.encrypted_chat_request_rejected_status)
+            val locked = fixture.messages.last { it.payload.kind == "e2ee" && it.payload.keyUuid == CURRENT }
+            val actionRow = hasAnyAncestor(hasTestTag("chat-message-${locked.uuid}"))
+            val rejectedHere = compose.onNode(actionRow and hasText(rejectedText), useUnmergedTree = true)
+            val retryButton = compose.onNodeWithTag("inline-key-request-$CURRENT")
             compose.waitUntil(5_000) {
-                compose.onNodeWithText(rejectedText, substring = true).isDisplayed() && retryLink.isDisplayed()
+                rejectedHere.isDisplayed() && retryButton.isDisplayed()
             }
-            compose.onNodeWithText(rejectedText, substring = true).assertIsDisplayed()
-            assertEquals(1, compose.encryptedInlineLinkCount("encrypted-request-key-$CURRENT"))
+            rejectedHere.assertIsDisplayed()
+            compose.onNodeWithTag("encrypted-request-key-$CURRENT").assertDoesNotExist()
+            retryButton.assertIsEnabled()
             val retryReply = CountDownLatch(1)
             fixture.nextMessageResponseGate = retryReply
             try {
-                retryLink.performClick()
+                retryButton.performClick()
                 compose.waitUntil(5_000) { fixture.sentPayloads.count { it.kind == "key_request" } == 2 }
                 // Receipt by the server is not acknowledgement by the runtime or its UI.
-                compose.onNodeWithText(context.getString(R.string.encrypted_chat_requested)).assertDoesNotExist()
+                compose.onNodeWithTag("inline-key-sent-$CURRENT").assertDoesNotExist()
             } finally { retryReply.countDown() }
-            val requestedLabel = compose.onNodeWithText(context.getString(R.string.encrypted_chat_requested))
+            val requestedLabel = compose.onNodeWithTag("inline-key-sent-$CURRENT")
             compose.waitUntil(5_000) {
                 chat.encryptedChatState.value.let { it.requestStatus[CURRENT] == EncryptedChatRequestStatus.REQUESTED && !it.pending } &&
                     runCatching { requestedLabel.isDisplayed() }.getOrDefault(false)
             }
-            compose.onNodeWithText(context.getString(R.string.encrypted_chat_requested)).assertIsDisplayed()
-            compose.onNodeWithText(rejectedText, substring = true).assertDoesNotExist()
+            requestedLabel.assertIsDisplayed()
+            retryButton.assertDoesNotExist()
+            rejectedHere.assertDoesNotExist()
+            // The previous request keeps its outcome in the service history.
+            val oldRequest = hasAnyAncestor(hasTestTag("chat-message-${request.uuid}"))
+            compose.onNode(oldRequest and hasText(rejectedText), useUnmergedTree = true).assertIsDisplayed()
         } catch (error: Throwable) {
             runCatching { diagnostics("retry-request-failure") }.exceptionOrNull()?.let(error::addSuppressed)
             throw error
@@ -1410,6 +1585,9 @@ internal class EncryptedConversationServer : Closeable {
     @Volatile var dropNextCreationResponse = false
     @Volatile var loseMessageReceipt = false
     @Volatile var nextMessageStatus: Int? = null
+    @Volatile var historyGate: CountDownLatch? = null
+    val historyRequested = CountDownLatch(1)
+    val historyTimedOut = AtomicBoolean(false)
     @Volatile var nextMessageResponseGate: CountDownLatch? = null
     @Volatile var beforeImageResponse: (() -> Unit)? = null
     @Volatile var invitationAttempts = 0
@@ -1522,6 +1700,10 @@ internal class EncryptedConversationServer : Closeable {
             }
             path == "/api/workspace/v1/messenger/streams/" -> respond(connection, Json.encodeToString(listOf(stream) + createdStreams))
             path == "/api/workspace/v1/messenger/messages/" && method == "GET" -> {
+                historyGate?.let {
+                    historyRequested.countDown()
+                    if (!it.await(9, TimeUnit.SECONDS)) historyTimedOut.set(true)
+                }
                 val requested = URI(route).rawQuery.orEmpty().split('&').filter { it.substringBefore('=').startsWith("uuid") }
                     .map { URLDecoder.decode(it.substringAfter('='), "UTF-8") }
                 requestedMessageUuids.addAll(requested)

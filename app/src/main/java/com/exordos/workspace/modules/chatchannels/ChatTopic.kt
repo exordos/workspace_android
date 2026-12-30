@@ -26,6 +26,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.ui.res.stringResource
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -42,12 +43,14 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import kotlinx.coroutines.launch
 import com.exordos.workspace.ChatFlow
+import com.exordos.workspace.data.uio.MessagePayloadUIO
 import com.exordos.workspace.data.uio.StreamUIO
 import com.exordos.workspace.data.uio.TopicUIO
 import com.exordos.workspace.ui.theme.InterFontFamily
@@ -67,6 +70,15 @@ fun ChatTopic(
     val lastMessages by viewModel.lastMessages.collectAsStateWithLifecycle(emptyMap())
     var menuExpanded by remember { mutableStateOf(false) }
     val lastMessage = lastMessages[item.lastMessageUuid]
+    val encryptedHead = stream.encryption && lastMessage?.payload?.kind == "e2ee"
+    val context = LocalContext.current
+    DisposableEffect(viewModel, stream.uuid, item.uuid, encryptedHead) {
+        if (encryptedHead) {
+            viewModel.attachEncryptedPreviews(context)
+            viewModel.showEncryptedPreview(stream.uuid, true, item.uuid)
+        }
+        onDispose { if (encryptedHead) viewModel.showEncryptedPreview(stream.uuid, false, item.uuid) }
+    }
     val scope = rememberCoroutineScope()
     val options = stream.topicOptions(item.notificationMode)
     val choice = options.choice(item.notificationMode)
@@ -140,7 +152,18 @@ fun ChatTopic(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        ChatMessagePreview(lastMessage.description(stringResource(R.string.quote_forwarded_message)))
+                        val preview = if (encryptedHead) {
+                            val previews by viewModel.encryptedPreviews.collectAsStateWithLifecycle()
+                            val id = encryptedPreviewId(stream.uuid, item.uuid)
+                            // The projector checks the selected wire body and key. A newer edit may have rotated keys.
+                            if (id in previews) viewModel.encryptedPreview(stream.uuid, item.uuid)
+                                ?.takeIf { it.messageUuid == lastMessage.uuid && it.catalogMessageUuid == item.lastMessageUuid }
+                            else null
+                        } else null
+                        val display = if (preview == null) lastMessage else
+                            lastMessage.copy(payload = MessagePayloadUIO("markdown", preview.text))
+                        ChatMessagePreview(display.description(stringResource(R.string.quote_forwarded_message)),
+                            Modifier.weight(1f))
                     }
                 }
             }

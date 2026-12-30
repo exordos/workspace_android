@@ -40,6 +40,7 @@ import com.exordos.workspace.data.remote.WorkspaceAPIClient
 import com.exordos.workspace.data.crypto.ChatKeyStorage
 import com.exordos.workspace.data.crypto.EncryptedChatKeyStore
 import com.exordos.workspace.modules.encryptedchat.EncryptedChatRuntime
+import com.exordos.workspace.modules.encryptedchat.latestEncryptedChatWireMessages
 import com.exordos.workspace.data.remote.dto.AddChatToFolderRequest
 import com.exordos.workspace.data.remote.dto.AddFolderRequest
 import com.exordos.workspace.data.remote.dto.AddStreamRequest
@@ -116,13 +117,19 @@ class ChatViewModel(
         val messages: List<MessageUIO>,
     )
 
-    private val previewRows = MutableStateFlow<Set<String>>(emptySet())
+    private data class PreviewRow(val stream: String, val topic: String?)
+    private val previewRows = MutableStateFlow<Set<PreviewRow>>(emptySet())
 
     private val chatListData = eventsRepo.flatMapLatest { repo ->
         if (repo == null) return@flatMapLatest flowOf(null)
         val data: Flow<ChatListData?> = combine(
             repo.users, repo.sidebarCatalog,
-            previewRows.flatMapLatest { visible -> repo.messageDao.previewMessages(visible) },
+            previewRows.flatMapLatest { rows ->
+                repo.messageDao.previewMessages(
+                    rows.filter { it.topic == null }.map { it.stream }.toSet(),
+                    rows.mapNotNull { it.topic }.toSet(),
+                )
+            },
         ) { users, catalog, messages ->
             ChatListData(repo, users.associateBy(UserUIO::uuid), catalog,
                 catalog.previews.associateBy(LastMessageUIO::uuid), messages)
@@ -135,7 +142,7 @@ class ChatViewModel(
 
     @Volatile private var previewContext: Context? = null
     @Volatile private var previewStorage: ChatKeyStorage? = null
-    private val previewRowCounts = mutableMapOf<String, Int>()
+    private val previewRowCounts = mutableMapOf<PreviewRow, Int>()
     private val previewAttached = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     private val previewCacheLock = Any()
     private var previewCacheKey: List<Any?>? = null
@@ -150,13 +157,15 @@ class ChatViewModel(
         if (previewContext == null) { previewContext = context.applicationContext; previewAttached.tryEmit(Unit) }
     }
 
-    fun showEncryptedPreview(streamUuid: String, visible: Boolean) {
-        val count = (previewRowCounts[streamUuid] ?: 0) + if (visible) 1 else -1
-        if (count <= 0) previewRowCounts.remove(streamUuid) else previewRowCounts[streamUuid] = count
+    fun showEncryptedPreview(streamUuid: String, visible: Boolean, topicUuid: String? = null) {
+        val row = PreviewRow(streamUuid, topicUuid)
+        val count = (previewRowCounts[row] ?: 0) + if (visible) 1 else -1
+        if (count <= 0) previewRowCounts.remove(row) else previewRowCounts[row] = count
         previewRows.value = previewRowCounts.keys.toSet()
     }
 
-    fun encryptedPreview(streamUuid: String): EncryptedChatListPreview? = previewProjector.preview(streamUuid)
+    fun encryptedPreview(streamUuid: String, topicUuid: String? = null): EncryptedChatListPreview? =
+        previewProjector.preview(encryptedPreviewId(streamUuid, topicUuid))
 
     private fun previewSnapshot(): EncryptedPreviewSnapshot? {
         val repo = eventsRepo.value ?: return null
@@ -174,14 +183,25 @@ class ChatViewModel(
             currentStreams, catalog, bindings, visible)
         synchronized(previewCacheLock) {
             if (previewCacheKey == cacheKey) return previewCache
-            val rows = currentStreams.filter { it.uuid in visible }.mapNotNull { stream ->
-                val lastMessage = catalog.lastMessages[stream.lastMessageUuid]?.toMessageUIO()
-                val message = latestLoadedEncryptedPreviewMessage(stream, catalog.messages, emptyList(), lastMessage)
+            val streamsById = currentStreams.associateBy { it.uuid }
+            val topicsById = catalog.catalog.topics.associateBy { it.uuid }
+            val rows = visible.mapNotNull { row ->
+                val stream = streamsById[row.stream] ?: return@mapNotNull null
+                val topic = row.topic?.let { topicsById[it] ?: return@mapNotNull null }
+                val head = if (topic == null) stream.lastMessageUuid else topic.lastMessageUuid
+                val lastMessage = catalog.lastMessages[head]?.toMessageUIO()
+                val message = if (topic == null) {
+                    latestLoadedEncryptedPreviewMessage(stream, catalog.messages, emptyList(), lastMessage)
+                } else {
+                    // History can update a body before the catalog carries the edit.
+                    val loaded = catalog.messages.filter { it.uuid == head && it.topicUuid == topic.uuid }
+                    latestEncryptedChatWireMessages(listOfNotNull(lastMessage), loaded, stream.uuid).singleOrNull()
+                }
                 encryptedPreviewSource(
                     stream, message, own.uuid, requireNotNull(selected.projectUuid),
-                    bindings[stream.uuid].orEmpty(), lastMessage, catalog.users[message?.authorUuid]?.displayableName(),
+                    bindings[stream.uuid].orEmpty(), lastMessage, catalog.users[message?.authorUuid]?.displayableName(), topic,
                 )
-            }.sortedBy { it.streamUuid }
+            }.sortedBy { it.rowId }
             return EncryptedPreviewSnapshot(account, rows).also { previewCacheKey = cacheKey; previewCache = it }
         }
     }
@@ -199,7 +219,8 @@ class ChatViewModel(
         )
 
     private val previewBindings = combine(eventsRepo, previewRows, streams) { repo, visible, available ->
-        repo to available.filter { it.encryption && it.uuid in visible }.map { it.uuid }
+        val streamIds = visible.map { it.stream }.toSet()
+        repo to available.filter { it.encryption && it.uuid in streamIds }.map { it.uuid }
     }.distinctUntilChanged().flatMapLatest { (repo, streamUuids) ->
         if (repo == null || streamUuids.isEmpty()) return@flatMapLatest flowOf(null)
         combine(streamUuids.map(repo.streamBindingDao::observeStreamBindings)) { lists ->

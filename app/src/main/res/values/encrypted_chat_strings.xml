@@ -9,6 +9,9 @@
     <string name="encrypted_chat_rotate_title">Reissue encryption key?</string>
     <string name="encrypted_chat_rotate_description">New messages will use a new key. Other devices will need to request access again. Saved keys will still decrypt earlier messages.</string>
     <string name="encrypted_chat_request">Request key</string>
+    <string name="encrypted_chat_request_historical">Request previous key</string>
+    <string name="encrypted_chat_request_sent">Request sent</string>
+    <string name="encrypted_chat_device_key_missing">This device does not have the key</string>
     <string name="encrypted_chat_requested">You requested a new key. Wait for the owner to grant it</string>
     <string name="encrypted_chat_rejected">Access request was rejected</string>
     <string name="encrypted_chat_locked">Encrypted message</string>

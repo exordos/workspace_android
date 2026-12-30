@@ -130,6 +130,8 @@ import com.exordos.workspace.data.uio.MessageUIO
 import com.exordos.workspace.modules.chooseserver.QueryState
 import com.exordos.workspace.modules.encryptedchat.EncryptedChatPresentation
 import com.exordos.workspace.modules.encryptedchat.EncryptedChatRequestStatus
+import com.exordos.workspace.modules.encryptedchat.EncryptedChatRequestOutcome
+import com.exordos.workspace.modules.encryptedchat.EncryptedChatSessionState
 import com.exordos.workspace.modules.encryptedchat.EncryptedChatServiceMessage
 import com.exordos.workspace.modules.encryptedchat.EncryptedKeyResponseRecipient
 import com.exordos.workspace.data.remote.dto.parseCanonicalUuid
@@ -164,9 +166,11 @@ fun ChatDialogScreen(
     }
     val viewer by viewModel.repo.currentUser.collectAsStateWithLifecycle()
     val messagePool by viewModel.storedMessages.collectAsStateWithLifecycle(emptyList())
-    val history = remember(viewModel, streamTopicMessages, messagePool, viewer?.uuid, stream?.encryption, encryptedChatState) {
+    val presentations by viewModel.encryptedPresentations.collectAsStateWithLifecycle()
+    val history = remember(viewModel, streamTopicMessages, messagePool, viewer?.uuid, stream?.encryption, encryptedChatState, presentations) {
         deriveChatHistoryPresentation(streamTopicMessages["${viewModel.chatId}.${viewModel.topicUuid}"], messagePool,
-            emptyMap(), viewModel.chatId, stream?.encryption == true, viewer?.uuid, encryptedChatState, alreadyOrdered = true)
+            emptyMap(), viewModel.chatId, stream?.encryption == true, viewer?.uuid, encryptedChatState,
+            alreadyOrdered = true, presentations = presentations)
     }
     val messages = history.orderedMessages
     val hasMessages = !messages.isNullOrEmpty()
@@ -659,7 +663,7 @@ fun ChatDialogScreen(
                 contentAlignment = Alignment.Center
             ) {
                 when {
-                    !hasMessages && isLoading -> {
+                    !hasMessages && (isLoading || (messages == null && stream?.encryption == true && historyQueryState !is QueryState.Error)) -> {
                         // Null means Room has not emitted yet. Only an empty snapshot needs a full loader.
                         if (messages != null) AnimatedGif(Modifier.size(80.dp).testTag("chat-history-full-loader"))
                     }
@@ -874,7 +878,7 @@ internal fun ChatMessage(
             onToggle = { viewModel.toggleMessageSelection(item) },
         ) {
             val encryptedPresentation = encryptedPresentations[item.uuid]
-            if (encryptedPresentation is EncryptedChatPresentation.Locked) {
+            if (item.payload.kind == "e2ee" && encryptedPresentation is EncryptedChatPresentation.Locked) {
                 TextMessageView(item, viewModel, navController, onForwardMessage,
                     lockedPresentation = encryptedPresentation)
             } else if (encryptedPresentation is EncryptedChatPresentation.Service) {
@@ -923,6 +927,7 @@ internal fun ChatMessage(
                     isOwnerAnnouncement = encryptedChatState.canRotate && item.authorUuid == history.viewerUuid,
                     hasOwnGenerationRequest = ownRequestKey != null && ownRequestKey in history.ownGenerationRequests,
                     requestStatus = encryptedChatState.requestStatus[payload.keyUuid],
+                    showRequestAccess = payload.keyUuid !in history.lastLockedByKey,
                     onRequestKey = viewModel::requestEncryptionKey,
                     isLatestOwnGenerationRequest = ownRequestKey != null && history.latestOwnRequestUuids[ownRequestKey] == item.uuid,
                     isOwnAuthor = item.authorUuid == history.viewerUuid,
@@ -949,6 +954,46 @@ internal fun ChatMessage(
                         TextMessageView(item, viewModel, navController, onForwardMessage)
                     }
                 }
+            }
+        }
+        val key = item.payload.keyUuid
+        if (!selectionMode && key != null && history.lastLockedByKey[key] == item.uuid) {
+            val own = history.requestKey(item.streamUuid, key)
+            InlineKeyRequest(key, encryptedChatState, history.latestOwnRequestUuids[own]) {
+                viewModel.requestEncryptionKeyForMessage(item)
+            }
+        }
+    }
+}
+
+@Composable
+private fun InlineKeyRequest(key: String, state: EncryptedChatSessionState, latestRequest: String?, request: () -> Unit) {
+    val status = state.requestStatus[key]
+    val rejected = status == EncryptedChatRequestStatus.REJECTED ||
+        (status == null && state.requests.any {
+            it.message.uuid == latestRequest && it.outcome == EncryptedChatRequestOutcome.REJECTED
+        })
+    val current = key == state.currentKeyUuid
+    Column(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        when {
+            status == EncryptedChatRequestStatus.REQUESTED -> Text(
+                stringResource(R.string.encrypted_chat_request_sent),
+                Modifier.testTag("inline-key-sent-$key").padding(vertical = 8.dp),
+                color = Color.White, fontFamily = InterFontFamily, fontSize = 14.sp,
+            )
+            status != EncryptedChatRequestStatus.RECEIVED -> {
+                if (rejected || current) {
+                    Text(stringResource(if (rejected) R.string.encrypted_chat_request_rejected_status
+                        else R.string.encrypted_chat_device_key_missing),
+                        color = Color.White, fontFamily = InterFontFamily, fontSize = 14.sp)
+                }
+                ChatActionButton(
+                    label = stringResource(if (current) R.string.encrypted_chat_request
+                        else R.string.encrypted_chat_request_historical),
+                    enabled = !messageKeyRequestPending(key, state),
+                    tag = "inline-key-request-$key",
+                    onClick = request,
+                )
             }
         }
     }

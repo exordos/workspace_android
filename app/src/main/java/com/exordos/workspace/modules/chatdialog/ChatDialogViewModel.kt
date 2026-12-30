@@ -188,16 +188,14 @@ class ChatDialogViewModel(
     internal val pendingReads = repo.pendingReads.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
 
     val streamTopicMessages: StateFlow<Map<String, List<MessageUIO>>> = combine(
-        topicMessages, encryptedPresentations, pendingReads,
-    ) { messages, presentations, pending ->
-        val presented = messages.map { stored ->
+        topicMessages, encryptedPresentations, pendingReads, encryptionRuntime.projectionFailed,
+    ) { messages, presentations, pending, failed ->
+        val presented = messages.mapNotNull { stored ->
             val message = if (stored.uuid in pending) stored.copy(read = true) else stored
-            val presentation = presentations[message.uuid]
-            if (presentation is EncryptedChatPresentation.Text)
-                message.copy(payload = MessagePayloadUIO("markdown", presentation.text), originalEncryptedPayload = message.payload.copy())
-            else message
+            presentHistoryMessage(message, presentations[message.uuid], failed)
         }
-        mapOf("$chatId.$topicUuid" to presented)
+        if (messages.isNotEmpty() && presented.isEmpty()) emptyMap()
+        else mapOf("$chatId.$topicUuid" to presented)
     }.flowOn(Dispatchers.Default).stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5_000),
